@@ -1,0 +1,27 @@
+# OS / エディタ
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.swp
+
+# Claude Code などのローカル設定
+.claude/
+
+# 依存・ログ・テスト成果物
+node_modules/
+*.log
+shots/
+profile/
+test-results/
+
+# 秘密情報・個人データ（念のため）
+.env
+.env.*
+*.local.*
+*-backup-*.json
+eito-hiragana-backup-*.json
+
+# 旧バージョンの保管用（公開不要）
+legacy/
