@@ -207,7 +207,11 @@ async function main() {
   ok(await ev('EITO.app.getQ().streak') === 0 && await ev('EITO.app.getState().stars') === st.stars, '連続が途切れても星は減らない');
 
   console.log('4択・iPhone/iPad の配置');
-  await ev('EITO.app.getState().settings.choices="4"'); await click('[data-act="home"]'); await click('[data-to="quiz"]'); await sleep(800);
+  await ev('window.__mark4 = 1; EITO.app.getState().settings.choices="4"'); await click('[data-act="home"]');
+  const homeInfo = await ev('new Promise(r=>{let n=0; const t=setInterval(()=>{n++; if(document.querySelector("[data-to=quiz]") || n>50){clearInterval(t); r({ok:!!document.querySelector("[data-to=quiz]"), mark: window.__mark4===1, scr: document.querySelector("main") && document.querySelector("main").className, reveal: !!document.querySelector(".reveal")})}},100)})');
+  ok(homeInfo.ok && homeInfo.mark, 'おうちボタンでホームへ（再読み込みなし）' + (homeInfo.ok && homeInfo.mark ? '' : ' ' + JSON.stringify(homeInfo)));
+  if (!homeInfo.ok) await click('[data-act="home"]');
+  await click('[data-to="quiz"]'); await sleep(800);
   ok(await ev('EITO.app.getQ().cur.choices.length') === 4, '4択設定');
   await shot('quiz4-ipad-land');
   for (const [n, w, h, d] of DEVICES) {

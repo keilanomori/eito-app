@@ -5,7 +5,7 @@
  *   tanken-v…   … プログラム・画面・フォント（版ごとに作り直し、古い版は削除）
  *   tanken-voice … 音声 mp3（ファイル名が内容のハッシュなので不変）。
  *                  今の voice/*.json に載っていない古い音声は、更新時に削除する。 */
-const VERSION = 'tanken-v3.0.1';
+const VERSION = 'tanken-v3.0.2';
 const VOICE = 'tanken-voice';
 const FILES = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
@@ -82,7 +82,7 @@ self.addEventListener('fetch', e => {
       const hit = await c.match(req, { ignoreSearch: true });
       if (hit) return hit;
       const res = await fetch(req);
-      if (res.ok) c.put(req, res.clone());
+      if (res.ok) { try { await c.put(req, res.clone()); } catch (err) { /* 次回取得 */ } }
       return res;
     }));
     return;

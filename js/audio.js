@@ -132,6 +132,14 @@
       }
     };
     await Promise.all([worker(), worker(), worker(), worker()]);
+    // 取りこぼしの確認：オフライン用キャッシュに入っていない音声をもう一度取得
+    try {
+      if (window.caches && navigator.serviceWorker && navigator.serviceWorker.controller) {
+        const have = new Set((await (await caches.open('tanken-voice')).keys()).map(r => r.url));
+        const miss = [...new Set(urls)].map(u => new URL(u, location.href).href).filter(u => !have.has(u));
+        for (const u of miss) { try { await fetch(u); } catch (e) { /* 次回起動時に再取得 */ } }
+      }
+    } catch (e) { /* noop */ }
     return failed;
   };
 

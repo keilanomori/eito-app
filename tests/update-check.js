@@ -58,7 +58,7 @@ function copyApp(from, to) {
     console.log('新版に差し替え（クイズ中）');
     copyApp(NEW, site);
     await ev('navigator.serviceWorker.getRegistration().then(r=>r.update())');
-    await ev('new Promise(r=>{const t=setInterval(async()=>{const ks=await caches.keys(); if(ks.includes("tanken-v3.0.1") && !ks.some(k=>/^tanken-v2/.test(k))){clearInterval(t);r()}},300); setTimeout(r,60000)})');
+    await ev('new Promise(r=>{const t=setInterval(async()=>{const ks=await caches.keys(); if(ks.includes("tanken-v3.0.2") && !ks.some(k=>/^tanken-v2/.test(k))){clearInterval(t);r()}},300); setTimeout(r,60000)})');
     await sleep(1500);
     ok(await ev('!!document.querySelector(".choice")'), 'クイズ中は勝手に再読み込みしない');
     // 旧版(v2)には自動切り替えの仕組みがないので、次にアプリを開いたときに新版になる
@@ -72,16 +72,16 @@ function copyApp(from, to) {
     ok(after.words === before.words, '保護者が登録したことばが残る');
     ok(after.speed === before.speed, '設定が残る');
     const ks = await ev('caches.keys()');
-    ok(ks.length === 2 && ks.includes('tanken-v3.0.1') && ks.includes('tanken-voice'), '古い版のキャッシュを削除（' + ks.join(', ') + '）');
+    ok(ks.length === 2 && ks.includes('tanken-v3.0.2') && ks.includes('tanken-voice'), '古い版のキャッシュを削除（' + ks.join(', ') + '）');
     await ev('new Promise(r=>{const t=setInterval(()=>{if(EITO.audio.packs().learn){clearInterval(t);r()}},200); setTimeout(r,8000)})');
     ok(await ev('EITO.audio.hasClip("k:あ") && EITO.audio.hasClip("praise:0")'), '新しい音声が使える');
 
     console.log('v3 以降の更新：クイズ中はそのまま、ホームに戻ったら切り替え。古い音声は削除');
     const stale = await ev('(async()=>{const c=await caches.open("tanken-voice"); const u=new URL("voice/old/stale.mp3", location.href).href; await c.put(u, new Response("x")); return (await c.keys()).length})()');
     await ev('window.__marker = 1; EITO.app.go("quiz"); true'); await sleep(800);
-    fs.writeFileSync(path.join(site, 'sw.js'), fs.readFileSync(path.join(site, 'sw.js'), 'utf8').replace("tanken-v3.0.1", "tanken-v3.0.1-test"));
+    fs.writeFileSync(path.join(site, 'sw.js'), fs.readFileSync(path.join(site, 'sw.js'), 'utf8').replace("tanken-v3.0.2", "tanken-v3.0.2-test"));
     await ev('navigator.serviceWorker.getRegistration().then(r=>r.update())');
-    await ev('new Promise(r=>{const t=setInterval(async()=>{const ks=await caches.keys(); if(ks.includes("tanken-v3.0.1-test") && !ks.includes("tanken-v3.0.1")){clearInterval(t);r()}},300); setTimeout(r,60000)})');
+    await ev('new Promise(r=>{const t=setInterval(async()=>{const ks=await caches.keys(); if(ks.includes("tanken-v3.0.2-test") && !ks.includes("tanken-v3.0.2")){clearInterval(t);r()}},300); setTimeout(r,60000)})');
     await sleep(1500);
     ok(await ev('window.__marker === 1 && !!document.querySelector(".choice")'), 'クイズ中は再読み込みしない（遊びを中断しない）');
     await ev('document.querySelector("[data-act=home]").click()'); await sleep(2500);
