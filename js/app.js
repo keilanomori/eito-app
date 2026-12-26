@@ -940,7 +940,13 @@
   go('home');
   if (loaded.from === 'v1') toast('前のバージョンの記録を引きつぎました');
   // 音声パックを読み込む（Service Worker がキャッシュするのでオフラインでも使える）
-  applyVoices(false).then(() => { AU.prefetchAll(); if (screen === 'parent') rerenderParent(); });
+  // 選んだ声の音声を裏で全部取得（Service Worker が動き出してから。取得した音声はキャッシュされ、オフラインで使える）
+  const whenControlled = () => new Promise(r => {
+    if (!('serviceWorker' in navigator) || !location.protocol.startsWith('http') || navigator.serviceWorker.controller) return r();
+    navigator.serviceWorker.addEventListener('controllerchange', () => r(), { once: true });
+    setTimeout(r, 20000);
+  });
+  applyVoices(false).then(async () => { if (screen === 'parent') rerenderParent(); await whenControlled(); AU.prefetchAll(); });
 
   // 更新：新しい版が有効になったら、ホーム画面にいるとき（または次にホームへ戻ったとき）に1回だけ再読み込み
   //       → iPad に古い音声・古いプログラムが残らない

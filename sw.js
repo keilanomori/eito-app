@@ -5,7 +5,7 @@
  *   tanken-v…   … プログラム・画面・フォント（版ごとに作り直し、古い版は削除）
  *   tanken-voice … 音声 mp3（ファイル名が内容のハッシュなので不変）。
  *                  今の voice/*.json に載っていない古い音声は、更新時に削除する。 */
-const VERSION = 'tanken-v3.0.0';
+const VERSION = 'tanken-v3.0.1';
 const VOICE = 'tanken-voice';
 const FILES = [
   './', 'index.html', 'css/app.css', 'manifest.webmanifest',
@@ -15,7 +15,7 @@ const FILES = [
 
 const fresh = url => fetch(new Request(url, { cache: 'reload' }));
 
-/** 音声の目録を取り、今使う mp3 の一覧を返す（既定の声だけ / 全部） */
+/** 音声の目録（index.json と各パックの json）をキャッシュする */
 async function voiceLists(cache) {
   const res = await fresh('voice/index.json');
   if (!res.ok) throw new Error('index');
@@ -43,15 +43,9 @@ self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const app = await caches.open(VERSION);
     await Promise.all(FILES.map(f => fresh(f).then(r => { if (!r.ok) throw new Error(f); return app.put(f, r); })));
-    // 既定の声はインストール時に全部入れる（失敗してもアプリ自体は動く。足りない音声は端末の読み上げで補う）
-    try {
-      const { defaults } = await voiceLists(app);
-      const vc = await caches.open(VOICE);
-      const have = new Set((await vc.keys()).map(r => r.url));
-      const need = [...defaults].filter(u => !have.has(u));
-      const worker = async () => { while (need.length) { const u = need.pop(); try { const r = await fetch(u); if (r.ok) await vc.put(u, r); } catch (err) { /* 後で取得 */ } } };
-      await Promise.all([worker(), worker(), worker(), worker()]);
-    } catch (err) { /* 音声なしでも続行 */ }
+    // 音声の目録だけ入れる。mp3 は数百件あり、インストール中にまとめて取ると失敗しやすいので、
+    // 有効になった後でアプリが裏で取得する（このSWを通るのでキャッシュに入り、以後オフラインで使える）
+    try { await voiceLists(app); } catch (err) { /* 音声なしでも続行 */ }
     await self.skipWaiting();
   })());
 });

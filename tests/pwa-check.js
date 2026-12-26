@@ -57,6 +57,8 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓ ' + m); } else { fail
   ok(await ev('!!navigator.serviceWorker.controller'), '再読み込み後はService Workerが制御');
   const cached = await ev('caches.keys().then(async ks=>{const c=await caches.open(ks.find(k=>/^tanken-v/.test(k)));return (await c.keys()).length})');
   ok(cached >= 15, 'キャッシュ済みファイル ' + cached + '件');
+  // 音声は Service Worker が有効になった後、アプリが裏で取得する → 揃うまで最大60秒待つ
+  await ev('(async()=>{const idx=await (await fetch("voice/index.json")).json(); const files=new Set(); for (const k of ["learn","cheer"]) { const m=await (await fetch("voice/"+idx.defaults[k]+"/"+k+".json")).json(); Object.values(m.clips).forEach(x=>files.add(new URL("voice/"+idx.defaults[k]+"/"+x.f, location.href).href)); } for (let i=0;i<120;i++) { const c=await caches.open("tanken-voice"); const have=new Set((await c.keys()).map(r=>r.url)); if ([...files].every(u=>have.has(u))) return; await new Promise(r=>setTimeout(r,500)); } })()');
   const vc = await ev('(async()=>{const idx=await (await fetch("voice/index.json")).json(); const files=new Set(); for (const k of ["learn","cheer"]) { const m=await (await fetch("voice/"+idx.defaults[k]+"/"+k+".json")).json(); Object.values(m.clips).forEach(x=>files.add(new URL("voice/"+idx.defaults[k]+"/"+x.f, location.href).href)); } const c=await caches.open("tanken-voice"); const have=new Set((await c.keys()).map(r=>r.url)); return {need:files.size, have:[...files].filter(u=>have.has(u)).length, ks:(await caches.keys()).length}})()');
   ok(vc.have >= vc.need && vc.need > 400, '既定の声を全部オフライン用に保存（' + vc.have + '/' + vc.need + '件）');
   ok(vc.ks === 2, '古い版のキャッシュが残っていない（' + vc.ks + '個）');
