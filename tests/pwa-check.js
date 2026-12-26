@@ -55,8 +55,11 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓ ' + m); } else { fail
   ok(reg.active && reg.scope === new URL('.', URL_).href, 'Service Worker 有効・スコープ ' + reg.scope);
   await send('Page.reload'); await sleep(2500);
   ok(await ev('!!navigator.serviceWorker.controller'), '再読み込み後はService Workerが制御');
-  const cached = await ev('caches.keys().then(async ks=>{const c=await caches.open(ks[0]);return (await c.keys()).length})');
+  const cached = await ev('caches.keys().then(async ks=>{const c=await caches.open(ks.find(k=>/^tanken-v/.test(k)));return (await c.keys()).length})');
   ok(cached >= 15, 'キャッシュ済みファイル ' + cached + '件');
+  const vc = await ev('(async()=>{const idx=await (await fetch("voice/index.json")).json(); const files=new Set(); for (const k of ["learn","cheer"]) { const m=await (await fetch("voice/"+idx.defaults[k]+"/"+k+".json")).json(); Object.values(m.clips).forEach(x=>files.add(new URL("voice/"+idx.defaults[k]+"/"+x.f, location.href).href)); } const c=await caches.open("tanken-voice"); const have=new Set((await c.keys()).map(r=>r.url)); return {need:files.size, have:[...files].filter(u=>have.has(u)).length, ks:(await caches.keys()).length}})()');
+  ok(vc.have >= vc.need && vc.need > 400, '既定の声を全部オフライン用に保存（' + vc.have + '/' + vc.need + '件）');
+  ok(vc.ks === 2, '古い版のキャッシュが残っていない（' + vc.ks + '個）');
 
   console.log('フォント');
   ok(await ev('document.fonts.load("600 100px \\"Klee One\\"","あ").then(f=>f.length>0)'), 'Klee One（教科書体風）が読み込まれる');
@@ -68,10 +71,8 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓ ' + m); } else { fail
   const voices = await ev('new Promise(r=>{let v=speechSynthesis.getVoices(); if(v.length) return r(v.filter(x=>/^ja/i.test(x.lang)).length); speechSynthesis.onvoiceschanged=()=>r(speechSynthesis.getVoices().filter(x=>/^ja/i.test(x.lang)).length); setTimeout(()=>r(0),2000)})');
   console.log('    （このPCのChromeの日本語音声: ' + voices + '件。iPhone/iPadは端末内蔵の日本語音声を使用）');
   ok(await ev('(()=>{const C=window.AudioContext||window.webkitAudioContext; return !!C})()'), '効果音API（Web Audio）が使える');
-  await ev('(()=>{window.__spk=[];const o=speechSynthesis.speak.bind(speechSynthesis);speechSynthesis.speak=u=>{window.__spk.push(u.text+"|"+u.lang);o(u)}})()');
   await tap('#speaker'); await sleep(400);
-  const spoken = await ev('window.__spk');
-  ok(spoken.some(s => s.endsWith('|ja-JP')), 'スピーカーボタンで日本語の読み上げを実行（' + (spoken[0] || 'なし').split('|')[0] + '）');
+  ok(await ev('EITO.audio.last && EITO.audio.last.clips && /^(p:|which:|k:|hint:)/.test(EITO.audio.last.keys[0])'), 'スピーカーボタンで同梱音声（VOICEVOX）を再生（' + await ev('EITO.audio.last && EITO.audio.last.keys.join(" + ")') + '）');
   const t = await ev('EITO.app.getQ().cur.target'); await tap('.choice[data-id="' + t + '"]'); await sleep(800);
   ok(await ev('!!document.querySelector(".fx-banner")'), '正解の演出・効果音処理がエラーなく動く');
 
@@ -83,6 +84,8 @@ const ok = (c, m) => { if (c) { pass++; console.log('  ✓ ' + m); } else { fail
   await tap('[data-to="flash"]'); await sleep(800);
   ok(await ev('document.querySelector(".bigcard .kana") && document.querySelector(".bigcard .kana").textContent.length===1'), '電波なしでもカードが動く');
   ok(await ev('EITO.app.getState().stars') >= 1, '電波なしでも学習記録が残っている');
+  ok(await ev('EITO.audio.last && EITO.audio.last.clips && EITO.audio.last.keys[0].startsWith("k:")'), '電波なしでもひらがなの音声を再生');
+  ok(await ev('(async()=>{const c=EITO.audio.packs().learn; const f=c.clips["k:あ"].f; const b=await (await fetch(c.dir+f)).arrayBuffer(); const x=new (window.AudioContext||window.webkitAudioContext)(); const buf=await x.decodeAudioData(b); return buf.duration>0.2})()'), '電波なしでも音声ファイルを読み込める（キャッシュから）');
   await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 
   ok(errors.length === 0, 'JavaScriptエラーなし' + (errors.length ? ': ' + errors.slice(0, 3).join(' / ') : ''));

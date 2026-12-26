@@ -25,3 +25,6 @@ eito-hiragana-backup-*.json
 
 # 旧バージョンの保管用（公開不要）
 legacy/
+
+# 声の試聴ページ（公開不要）
+voice-audition/

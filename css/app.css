@@ -503,3 +503,6 @@ em { font-style: normal; color: var(--coral-d); }
   .q-dots { gap: 5px; flex-wrap: nowrap; } .q-dots i { width: 13px; height: 13px; }
   .scr-home .brand { display: none; }
 }
+
+.voice-pick { display: flex; gap: 8px; align-items: center; }
+.voice-pick select { max-width: 240px; }

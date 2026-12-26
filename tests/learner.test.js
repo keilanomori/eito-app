@@ -32,7 +32,21 @@ test('図鑑に指定の10種類を含み、50種類以上、必要な星は増�
   for (let i = 1; i < D.COLLECTION.length; i++) assert.ok(D.COLLECTION[i].need > D.COLLECTION[i - 1].need);
   assert.strictEqual(new Set(D.COLLECTION.map(c => c.id)).size, D.COLLECTION.length);
 });
-test('褒め言葉6種類', () => { assert.strictEqual(D.PRAISE.length, 6); assert.ok(D.PRAISE.includes('えいと、すごーい！')); });
+test('褒め言葉は20種類以上・名前あり/なしの組', () => {
+  assert.ok(D.PRAISE.length >= 20);
+  D.PRAISE.forEach(p => { assert.strictEqual(p.length, 2); assert.ok(p[0] && p[1]); assert.ok(!p[1].includes('えいと')); });
+  assert.ok(D.PRAISE.some(p => p[0] === 'えいと、すごーい！'));
+});
+test('音声カタログ：全キーが一意・褒めは褒めの声へ', () => {
+  globalThis.EITO = globalThis.EITO || {};
+  const G = require('../tools/voice/generate.js');
+  const c = G.catalog(), keys = c.map(x => x.key);
+  assert.strictEqual(new Set(keys).size, keys.length);
+  D.PACKS.hiragana.items.forEach(it => assert.ok(keys.includes('k:' + it.id)));
+  D.PRAISE.forEach((_, i) => { assert.ok(G.CHEER_KEY.test('praise:' + i)); assert.ok(keys.includes('praiseN:' + i)); });
+  D.STREAKS.forEach(s => assert.ok(keys.includes('streak:' + s)));
+  assert.ok(!G.CHEER_KEY.test('k:あ') && !G.CHEER_KEY.test('p:intro_listen'));
+});
 
 console.log('記録と習熟度');
 test('未学習 → 練習中', () => {

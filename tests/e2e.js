@@ -71,10 +71,18 @@ async function main() {
   await click('.card-stage [data-act="prev"]'); await click('.card-stage [data-act="prev"]'); await sleep(200);
   ok(await ev('document.querySelector(".bigcard .kana").textContent') === 'ん', 'まえ（先頭から）→ 最後の「ん」へ循環');
   await shot('flash-ipad-land');
+  ok(await ev('!!(EITO.audio.packs().learn && EITO.audio.packs().cheer)'), '同梱の音声パックを読み込み');
+  ok(await ev('EITO.audio.hasClip("k:あ") && EITO.audio.hasClip("praise:0") && EITO.audio.hasClip("streak:3")'), 'ひらがな・褒め・連続正解の音声がある');
+  ok(await ev('EITO.audio.clipMs("praise:0") <= 2000 && EITO.audio.clipMs("streak:10") <= 3000'), '褒め音声は2秒以内・連続正解は3秒以内');
   await ev('EITO.app.getState().settings.speed = 0.5');
-  await click('#play-btn'); await sleep(1700);
+  // 自動再生：0.5秒指定でも、音声が終わる前に次のカードへ進まない
+  await ev('window.__flips=[]; window.__fp=setInterval(()=>{const p=EITO.app.getCard().pos; const l=__flips[__flips.length-1]; if(!l||l.p!==p) __flips.push({p, t:Date.now(), ms: EITO.audio.last && EITO.audio.last.clips ? EITO.audio.clipMs(EITO.audio.last.keys[0]) + (EITO.audio.last.keys[1] ? EITO.audio.clipMs(EITO.audio.last.keys[1]) + 250 : 0) : 0})},30)');
+  await click('#play-btn'); await sleep(4000);
+  const flips = await ev('(clearInterval(__fp), __flips)');
   const autoPos = await ev('EITO.app.getCard().pos');
-  ok(autoPos >= 2, '自動再生 0.5秒で進む (pos=' + autoPos + ')');
+  ok(autoPos >= 2, '自動再生で進む (pos=' + autoPos + ')');
+  const gaps = flips.slice(1).map((f, i) => [f.t - flips[i].t, flips[i].ms]);
+  ok(gaps.length >= 1 && gaps.every(([g, ms]) => g >= Math.max(500, ms) - 60), '自動再生は音声の長さと指定速度の長い方を待つ ' + JSON.stringify(gaps));
   await click('#play-btn');
   const p1 = await ev('EITO.app.getCard().pos'); await sleep(900);
   ok(await ev('EITO.app.getCard().pos') === p1, '一時停止で止まる');
@@ -118,6 +126,13 @@ async function main() {
   ok(await exists('.choice'), '選択肢が表示される');
   const q0 = await ev('EITO.app.getQ().cur');
   ok(q0.choices.length === 2, '初めての文字は2択から（自動難易度） n=' + q0.choices.length);
+  // 連続タップしても声が重ならない
+  await ev('EITO.audio.unlock(), true');
+  for (let i = 0; i < 6; i++) await click('#speaker');
+  await sleep(900);
+  const maxPlay = await ev('new Promise(r=>{let m=0; const t=setInterval(()=>{m=Math.max(m, EITO.audio.playingCount())},20); setTimeout(()=>{clearInterval(t); r(m)},1500)})');
+  ok(maxPlay <= (await ev('EITO.audio.last.keys.length')), 'スピーカーを連続タップしても音声が重ならない（同時再生 ' + maxPlay + '）');
+  ok(!(await ev('speechSynthesis.speaking && EITO.audio.playingCount() > 0')), '同梱音声と端末の読み上げが同時に鳴らない');
   await shot('quiz-ipad-land');
   // わざと間違える
   const wrong = q0.choices.find(c => c !== q0.target);
@@ -138,6 +153,7 @@ async function main() {
   }
   await answerRight('quiz-correct-1', 450);
   ok(await ev('EITO.app.getState().stars') === 1, '初回正解で星+1');
+  ok(await ev('/^praiseN?:/.test(EITO.audio.last.keys[0])'), '正解で褒め音声');
   await sleep(2000);
   ok(await exists('.reveal'), '星1つで「らいおん」解放演出');
   await sleep(1200); await shot('reveal-lion');
@@ -149,14 +165,28 @@ async function main() {
   await answerRight('quiz-streak3', 700);
   ok(await ev('EITO.app.getQ().streak') === 3, '3連続正解');
   ok(await exists('.fx-rainbow'), '3連続で虹の演出');
+  ok(await ev('EITO.audio.last.keys[0]') === 'streak:3' || await ev('EITO.audio.last.keys[0]') === 'streakN:3', '3連続の特別な褒め音声');
+  // 演出中でもタップで次の問題へ（前の音声は止める）
+  const tSkip = await ev("Date.now()");
+  await ev('document.querySelector(".quiz-stage, main, body").dispatchEvent(new PointerEvent("pointerup",{bubbles:true}))');
+  await ev('document.querySelector(".scr-quiz, main, body").click()');
+  // 次の問題、または「なかま ゲット」の画面（星がたまったとき）がすぐ出ればよい
+  await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); if(document.querySelector(".reveal") || (q.cur && !q.pending && document.querySelector(".choice:not(:disabled)"))){clearInterval(t);r()}},30)})');
+  const dt = (await ev("Date.now()")) - tSkip;
+  await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})); if(q.cur && !q.pending && !document.querySelector(".reveal") && document.querySelector(".choice:not(:disabled)")){clearInterval(t);r()}},200)})');
+  ok(dt < 1500, '演出中のタップですぐ次の問題へ (' + dt + 'ms)');
+  await sleep(700);
+  ok(!(await exists('.fx-rainbow')) && !(await exists('.fx-banner')), '前の演出を片付ける');
+  ok(!/^streak/.test(await ev('EITO.audio.last.keys[0]')), '前の褒め音声は止めて次の問題の音声へ');
   ok(await ev('EITO.app.getState().stars') === 4, '3連続ボーナス（星 1+1+(1+1)=4）');
   await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); if(q.cur && !q.busy && !document.querySelector(".reveal")){clearInterval(t);r()} else { const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})) }},300)})');
   await answerRight();
   await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})); if(q.cur && !q.busy && !document.querySelector(".reveal")){clearInterval(t);r()}},300)})');
-  await answerRight('quiz-streak5', 900);
+  await answerRight(); await sleep(700);
   ok(await ev('EITO.app.getQ().streak') === 5, '5連続正解');
   ok(await exists('.fx-rays'), '5連続で光線・星の雨の演出');
   ok(await exists('.fx-mascot.big'), 'キャラクターが大きくジャンプ');
+  await shot('quiz-streak5');
   // セッション終了まで
   for (let i = 0; i < 6; i++) {
     const done = await ev('!!document.querySelector(".session-end")');
@@ -239,6 +269,18 @@ async function main() {
   ok(await ev('EITO.app.getState().settings.effectLength') === 1.4, '演出の長さ：ながい');
   await ev('(()=>{const r=document.querySelector("[data-set=sfxVolume]"); r.value="0.3"; r.dispatchEvent(new Event("input",{bubbles:true}))})()');
   ok(await ev('EITO.app.getState().settings.sfxVolume') === 0.3, '効果音の音量');
+  ok(await ev('document.querySelectorAll("[data-voice=learn] option").length') >= 2 && await ev('document.querySelectorAll("[data-voice=cheer] option").length') >= 2, '学習の声・褒めの声を個別に選べる');
+  ok(await ev('/VOICEVOX:/.test(document.querySelector(".scr-parent, body").textContent)'), 'VOICEVOX のクレジット表記');
+  const alt = await ev('EITO.audio.index().cheer.map(v=>v.id).find(id=>id!==EITO.audio.packs().cheer.id)');
+  if (alt) {
+    const learnBefore = await ev('EITO.audio.packs().learn.id');
+    await ev('(()=>{const s=document.querySelector("[data-voice=cheer]"); s.value="' + alt + '"; s.dispatchEvent(new Event("change",{bubbles:true}))})()');
+    await ev('new Promise(r=>{const t=setInterval(()=>{if(EITO.audio.packs().cheer && EITO.audio.packs().cheer.id==="' + alt + '"){clearInterval(t);r()}},100)})');
+    ok(await ev('EITO.app.getState().settings.voiceCheer') === alt && await ev('EITO.audio.packs().learn.id') === learnBefore, '褒めの声だけを切り替え（学習の声はそのまま）');
+    await ev('(()=>{const s=document.querySelector("[data-voice=cheer]"); s.value="tts"; s.dispatchEvent(new Event("change",{bubbles:true}))})()'); await sleep(400);
+    ok(await ev('EITO.audio.packs().cheer === null && !EITO.audio.hasClip("praise:0") && EITO.audio.hasClip("k:あ")'), '褒めの声を端末の読み上げに');
+    await ev('(()=>{const s=document.querySelector("[data-voice=cheer]"); s.value=EITO.audio.index().defaults.cheer; s.dispatchEvent(new Event("change",{bubbles:true}))})()'); await sleep(600);
+  }
   await shot('parent-settings');
   await click('[data-act="test-fx"][data-t="4"]'); await sleep(900); await shot('fx-test-10streak');
   ok(await exists('.fx-trophy'), '10連続演出（トロフィー）');

@@ -6,7 +6,7 @@
 
 | 画面 | 内容 |
 |---|---|
-| もじ カード | 清音46文字を大きく表示＋読み上げ。タップ・左右スワイプ・自動再生（0.5〜5秒）・50音順／ランダム |
+| もじ カード | 清音46文字を大きく表示＋音声。タップ・左右スワイプ・自動再生（0.5〜5秒。声が言い終わるまでは次へ進まない）・50音順／ランダム |
 | え と ことば | 文字・絵・ことばを結びつける（1文字につきことば2つ）。文字／絵の表示・非表示を切り替え可能 |
 | きいて タッチ | 音を聞いて文字を選ぶ。2〜4択（自動調整）、配置は毎回ランダム、不正解のときはやさしく再回答をうながす |
 | そっくり もじ | ね／れ／わ、は／ほ など形が似た文字を見分ける練習 |
@@ -41,7 +41,8 @@ css/app.css           デザイン
 js/data.js            文字・ことば・図鑑・トロフィー（拡張はここに追加）
 js/learner.js         記録・習熟度・間隔反復・出題・選択肢
 js/store.js           保存・旧版データの移行・バックアップ/復元
-js/audio.js           読み上げ・効果音（Safari対策込み）
+js/audio.js           同梱音声の再生・端末の読み上げ（予備）・効果音（Safari対策込み）
+voice/                VOICEVOX で事前に作った音声（声ごとのフォルダ、MP3 48kbps モノラル）
 js/celebrate.js       正解演出
 js/mascot.js          キャラクター（SVG）
 js/app.js             画面と操作
@@ -49,6 +50,7 @@ fonts/                Klee One（教科書体風・ひらがな/カタカナだ�
 sw.js, manifest.webmanifest, icons/   ホーム画面に追加・オフライン用
 tests/                自動テスト
 tools/serve.js        確認用のローカルサーバー
+tools/voice/          音声の作成スクリプト（VOICEVOX ENGINE + ffmpeg）
 eito-hiragana.html    旧版のURLから新版へ転送するページ
 ```
 
@@ -64,9 +66,11 @@ node tools/serve.js
 ## テスト
 
 ```
-node tests/learner.test.js          # 出題アルゴリズム・記録・保存（31件）
-node tools/serve.js &               # 別ウィンドウでも可
-node tests/e2e.js                   # Chrome/Edge を自動操作して全画面を確認（87件、スクショ付き）
+node tests/learner.test.js          # 出題アルゴリズム・記録・保存・音声カタログ（32件）
+node tools/serve.js 8080 eito-app & # 別ウィンドウでも可（GitHub Pages と同じサブディレクトリ）
+BASE=http://localhost:8080/eito-app/ node tests/e2e.js   # 全画面・音声・テンポを自動確認（102件、スクショ付き）
+node tests/pwa-check.js http://localhost:8080/eito-app/  # オフライン・キャッシュ・音声（27件）
+node tests/update-check.js <旧版のフォルダ>              # 更新しても記録・図鑑・設定が残るか
 ```
 
 ## GitHub Pages で無料公開する
@@ -97,12 +101,38 @@ node tests/e2e.js                   # Chrome/Edge を自動操作して全画面
 **重要：** Safari は「ホーム画面に追加していないサイト」のデータを7日間使わないと消すことがあります。必ずホーム画面から起動し、ときどき「保護者メニュー → データ → バックアップを保存」をしてください。
 
 ### 更新したとき
-ファイルを直して push すれば、次に開いたときに自動で新しい版になります（すぐ反映したい場合は `sw.js` の `VERSION` を変えてください）。
+ファイルを直して push し、`sw.js` の `VERSION` を変えてください。iPad では次に開いたとき裏で新しい版を取得し、ホーム画面に戻ったときに自動で切り替わります。
+音声はファイル名が内容のハッシュなので、作り直すと別ファイルになり、古い音声は更新時にキャッシュから削除されます。
 
 ## 音が出ないとき
 - 最初に一度画面をタッチすると音が出るようになります（Safariの仕様）
 - iPhoneのマナーモード：保護者メニュー →「マナーモードでも音を出す」（iOS 16.4以降）
-- 声がおかしい場合：iPadの「設定 → アクセシビリティ → 読み上げコンテンツ → 声 → 日本語」で「Kyoko（拡張）」などを追加すると、自動でその声を使います
+- 声は「保護者メニュー → 設定 → 学習の声／褒めの声」で選べます。「端末の読み上げ」を選ぶと iPad 標準の声になります
+- 保護者が追加したことばは同梱音声がないため、端末の読み上げで話します（iPadの「設定 → アクセシビリティ → 読み上げコンテンツ → 声 → 日本語」で「Kyoko（拡張）」などを追加すると自然になります）
+
+## 音声について（クレジット）
+
+アプリの声は、無料の音声合成ソフト [VOICEVOX](https://voicevox.hiroshiba.jp/) で事前に作成し、アプリに同梱しています（有料APIなし・維持費0円・オフライン再生可）。
+
+- 学習の声：VOICEVOX:四国めたん（既定）／ VOICEVOX:春日部つむぎ ／ VOICEVOX:No.7
+- 褒めの声：VOICEVOX:WhiteCUL（既定）／ VOICEVOX:満別花丸
+
+各キャラクターの利用規約に従い、非商用で利用し、クレジットを表記しています（アプリ内では「保護者メニュー → 設定」と「データ」タブにも表示）。
+[VOICEVOX 利用規約](https://voicevox.hiroshiba.jp/term/) ・
+[四国めたん](https://zunko.jp/con_ongen_kiyaku.html) ・
+[春日部つむぎ](https://tsumugi-official.studio.site/rule) ・
+[No.7](https://voiceseven.com/#j0200) ・
+[WhiteCUL](https://www.whitecul.com/guideline) ・
+[満別花丸](https://100hanamaru.wixsite.com/manbetsu-hanamaru/rule)
+
+### 音声を作り直す・声を増やす
+1. [VOICEVOX ENGINE](https://github.com/VOICEVOX/voicevox_engine/releases) と [ffmpeg](https://ffmpeg.org/) を用意し、エンジンを起動（http://127.0.0.1:50021）
+2. 実行（先頭がそれぞれの既定の声）：
+   ```
+   FFMPEG=ffmpeg のパス node tools/voice/generate.js --learn "四国めたん/ノーマル,春日部つむぎ/ノーマル,No.7/読み聞かせ" --cheer "WhiteCUL/たのしい,満別花丸/元気"
+   ```
+3. 褒め音声は2秒、連続正解は3秒を超えると少し速く読み直して収めます。ことば・褒め言葉は `js/data.js` を直してから作り直してください
+4. 新しい声を加えるときは、その声の利用規約を確認し、README のクレジットも更新してください
 
 ## 拡張のしかた
 - **図鑑の仲間を増やす：** `js/data.js` の `COLLECTION_SRC` の末尾に `['id', '絵文字', 'なまえ', 'animal']` を足すだけ（必要な星は自動計算）

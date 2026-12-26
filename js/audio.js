@@ -73,9 +73,140 @@
       if (busy && opt.queue !== true) setTimeout(go, 60); else go();
     } catch (e) { done(); }
   };
-  A.stop = function () { speakSeq++; try { if (A.hasSpeech()) speechSynthesis.cancel(); } catch (e) { /* noop */ } };
+  A.stop = function () { speakSeq++; stopClips(); try { if (A.hasSpeech()) speechSynthesis.cancel(); } catch (e) { /* noop */ } };
 
   function once(fn) { let c = false; return () => { if (!c) { c = true; if (fn) fn(); } }; }
+
+  // ===== 事前生成した音声（VOICEVOX）=====
+  // voice/index.json に声の一覧、voice/<id>/learn.json・cheer.json に音声の対応表がある。
+  // 学習の声と褒めの声は別々に選べる。どちらかの音声が無い文は端末の読み上げで代用する。
+  const CHEER_KEY = /^(praise|praiseN|streak|streakN|unlock|trophy|retry|stars|p:end|p:more|p:streak_any):?/;
+  let index = null, packs = { learn: null, cheer: null }, voiceGain = null, playing = [], clipSeq = 0;
+  const buffers = new Map(), loading = new Map();
+  const BASE = 'voice/';
+
+  function vgain() {
+    if (!ctx) return null;
+    if (!voiceGain) { voiceGain = ctx.createGain(); voiceGain.connect(ctx.destination); }
+    voiceGain.gain.value = settings().voiceVolume;
+    return voiceGain;
+  }
+
+  A.loadIndex = async function () {
+    try { index = await (await fetch(BASE + 'index.json', { cache: 'no-cache' })).json(); } catch (e) { index = null; }
+    return index;
+  };
+  A.index = () => index;
+
+  async function loadPack(kind, id) {
+    if (!index || id === 'tts') return null;
+    const list = index[kind] || [];
+    const meta = list.find(v => v.id === id) || list.find(v => v.id === index.defaults[kind]) || list[0];
+    if (!meta) return null;
+    const m = await (await fetch(BASE + meta.id + '/' + kind + '.json')).json();
+    return { id: meta.id, meta, clips: m.clips, dir: BASE + meta.id + '/' };
+  }
+
+  /** 選んだ声を読み込む。prefetch=true で全音声を取得（オフライン用にキャッシュされる） */
+  A.usePacks = async function (learnId, cheerId, onProgress) {
+    if (!index) await A.loadIndex();
+    const [l, c] = await Promise.all([loadPack('learn', learnId).catch(() => null), loadPack('cheer', cheerId).catch(() => null)]);
+    packs = { learn: learnId === 'tts' ? null : l, cheer: cheerId === 'tts' ? null : c };
+    buffers.clear();
+    if (onProgress) await A.prefetchAll(onProgress);
+    return packs;
+  };
+  A.packs = () => packs;
+  A.playingCount = () => playing.length; // 今鳴っている音声の数（テスト用）
+
+  A.prefetchAll = async function (onProgress) {
+    const urls = [];
+    for (const p of [packs.learn, packs.cheer]) if (p) for (const k in p.clips) urls.push(p.dir + p.clips[k].f);
+    let done = 0, failed = 0;
+    const uniq = [...new Set(urls)];
+    const worker = async () => {
+      while (uniq.length) {
+        const u = uniq.pop();
+        try { const r = await fetch(u); if (!r.ok) failed++; } catch (e) { failed++; }
+        done++; if (onProgress) onProgress(done, done + uniq.length, failed);
+      }
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    return failed;
+  };
+
+  function clipOf(key) {
+    const p = CHEER_KEY.test(key) ? packs.cheer : packs.learn;
+    const c = p && p.clips[key];
+    return c ? { url: p.dir + c.f, d: c.d } : null;
+  }
+  A.hasClip = key => !!clipOf(key);
+  A.clipMs = key => { const c = clipOf(key); return c ? c.d : 0; };
+
+  function decode(url) {
+    if (buffers.has(url)) return Promise.resolve(buffers.get(url));
+    if (loading.has(url)) return loading.get(url);
+    const p = fetch(url).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+      .then(b => new Promise((res, rej) => { const pr = ctx.decodeAudioData(b, res, rej); if (pr && pr.catch) pr.catch(rej); }))
+      .then(buf => { buffers.set(url, buf); loading.delete(url); if (buffers.size > 220) buffers.delete(buffers.keys().next().value); return buf; })
+      .catch(e => { loading.delete(url); throw e; });
+    loading.set(url, p);
+    return p;
+  }
+  /** 先読み（次の問題・褒め言葉など） */
+  A.preload = function (keys) {
+    if (!ctx) return;
+    keys.forEach(k => { const c = clipOf(k); if (c) decode(c.url).catch(() => {}); });
+  };
+
+  function stopClips() {
+    clipSeq++;
+    playing.forEach(s => { try { s.onended = null; s.stop(); } catch (e) { /* noop */ } });
+    playing = [];
+  }
+
+  /**
+   * 話す。parts は [キー, 代わりに読む文] の配列。
+   * 全部の音声があれば順番に再生し、無ければ文をつなげて端末の読み上げで話す。
+   * 戻り値 { ms: 予定の長さ(不明なら null), done: 終了時に解決する Promise }
+   * 前の音声は必ず止める（重なり防止）。
+   */
+  A.say = function (parts, opt) {
+    opt = opt || {};
+    parts = parts.filter(Boolean);
+    A.stop();
+    const my = clipSeq;
+    const clips = parts.map(([k]) => clipOf(k));
+    A.last = { keys: parts.map(p => p[0]), clips: clips.every(Boolean), at: Date.now() }; // テスト・確認用
+    const gap = opt.gap != null ? opt.gap : 0.12;
+    if (!clips.length) return { ms: 0, done: Promise.resolve() };
+    if (ctx && settings().voiceVolume > 0 && clips.every(Boolean)) {
+      const ms = clips.reduce((a, c) => a + c.d, 0) + gap * 1000 * (clips.length - 1);
+      const done = new Promise(resolve => {
+        Promise.all(clips.map(c => decode(c.url))).then(bufs => {
+          if (my !== clipSeq) return resolve();
+          if (ctx.state !== 'running') ctx.resume().catch(() => {});
+          const g = vgain();
+          let t = ctx.currentTime + 0.03;
+          bufs.forEach((b, i) => {
+            const s = ctx.createBufferSource();
+            s.buffer = b; s.connect(g); s.start(t);
+            t += b.duration + gap;
+            playing.push(s);
+            if (i === bufs.length - 1) s.onended = () => { if (my === clipSeq) { playing = []; resolve(); } };
+          });
+          setTimeout(resolve, ms + 1500); // onended が来ない場合の保険
+        }).catch(() => { // 読み込み失敗時は読み上げで代用
+          if (my !== clipSeq) return resolve();
+          A.speak(parts.map(p => p[1]).join('、 '), { onend: resolve });
+        });
+      });
+      return { ms, done };
+    }
+    const text = parts.map(p => p[1]).join('、 ');
+    const done = new Promise(resolve => A.speak(text, { onend: resolve }));
+    return { ms: null, done };
+  };
 
   // ===== 効果音 =====
   const NOTE = n => 440 * Math.pow(2, (n - 69) / 12); // MIDI番号→Hz

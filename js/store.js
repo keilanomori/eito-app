@@ -26,6 +26,8 @@
     picShowKana: { def: true, bool: true },
     picShowArt: { def: true, bool: true },
     ignoreMute: { def: true, bool: true },
+    voiceLearn: { def: '', str: 24 },   // 学習の声（voice/index.json の id、'tts' は端末の読み上げ、空は既定）
+    voiceCheer: { def: '', str: 24 },   // 褒めの声
     range: { def: null, list: true },
   };
 

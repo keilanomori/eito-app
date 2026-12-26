@@ -187,6 +187,17 @@
     run();
   };
 
+  /** 次の問題へ進むとき：文字バナー・キャラクター・虹などをすぐ消す（紙吹雪は背景で自然に消える） */
+  C.clearOverlays = function () {
+    if (!layer) return;
+    layer.querySelectorAll('.fx-banner,.fx-mascot,.fx-rainbow,.fx-rays,.fx-trophy,.fx-flash').forEach(e => {
+      e.style.transition = 'opacity .18s'; e.style.opacity = '0'; e.style.animation = 'none';
+      setTimeout(() => e.remove(), 200);
+    });
+    // 残りのパーティクルは早めに消す
+    parts.forEach(p => { p.decay = Math.max(p.decay, 0.03); });
+  };
+
   /** 弱めの正解（2回目以降で正解できたとき） */
   C.gentle = function (x, y) {
     if (strength() === 0) return;

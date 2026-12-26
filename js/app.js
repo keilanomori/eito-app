@@ -20,20 +20,35 @@
   FX.init(set);
   S.requestPersist();
 
-  let screen = 'home', params = {};
+  let screen = 'home', params = {}, updatePending = false;
   const timers = new Set();
   function later(fn, ms) { const t = setTimeout(() => { timers.delete(t); fn(); }, ms); timers.add(t); return t; }
   function clearTimers() { timers.forEach(clearTimeout); timers.clear(); }
 
   // ===== 共通 =====
   function name() { return (set().childName || 'えいと').trim(); }
-  function praiseList() { return set().callName ? D.PRAISE.map(p => p.replace('えいと', name())) : D.PRAISE_NO_NAME; }
-  let lastPraise = '';
-  function randomPraise() {
-    const list = praiseList().filter(p => p !== lastPraise);
-    lastPraise = list[Math.floor(Math.random() * list.length)];
-    return lastPraise;
+  // 名前入りの音声は「えいと」で収録。呼び名を変えたときは名前なしの音声を使う
+  const useNameClip = () => set().callName && name() === 'えいと';
+  function praisePart(i) {
+    const [w, n] = D.PRAISE[i];
+    return [(useNameClip() ? 'praise:' : 'praiseN:') + i, set().callName ? w.replace('えいと', name()) : n];
   }
+  let lastPraise = -1;
+  function randomPraise() {
+    let i;
+    do { i = Math.floor(Math.random() * D.PRAISE.length); } while (i === lastPraise || i === D.PRAISE_LEARNED);
+    lastPraise = i;
+    return praisePart(i);
+  }
+  function streakPart(s) {
+    const k = (useNameClip() ? 'streak:' : 'streakN:') + s;
+    const text = (set().callName ? name() + '、 ' : '') + s + 'れんぞく！ ' + (s % 10 === 0 ? 'ちゃんぴおん！' : 'すごーい！');
+    return AU.hasClip(k) || !AU.packs().cheer ? [k, text] : ['p:streak_any', 'れんぞく せいかい！ すごーい！'];
+  }
+  // 文字1つの音声（「を」は単体だと読みが紛らわしいので「ほんを よむ の を」）
+  const kanaPart = ch => (ALL.includes(ch) ? ['k:' + ch, kanaSay(ch)] : ['?', ch]);
+  const promptPart = ch => (ch === 'を' ? ['hint:を', 'ほんを よむ の、 を'] : kanaPart(ch));
+  const wordPart = w => ['w:' + w, w];
   function poolIds() { const r = set().range; return r && r.length ? r.filter(id => ALL.includes(id)) : ALL.slice(); }
   function st(id) { return stats()[id] || L.blank(); }
   function markDay() { const d = S.dayKey(Date.now()); if (!state.days.includes(d)) state.days.push(d); }
@@ -51,6 +66,7 @@
     t.className = 'toast'; t.textContent = msg;
     document.body.appendChild(t);
     setTimeout(() => t.remove(), 2600);
+    return t;
   }
   function kanaSay(ch) { return ch === 'を' ? 'お' : ch; }
 
@@ -65,6 +81,7 @@
 
   // ===== 画面遷移 =====
   function go(to, p) {
+    if (updatePending && to === 'home' && !window.__eitoReloaded) { window.__eitoReloaded = true; location.reload(); return; }
     stopCards(); clearTimers(); AU.stop();
     screen = to; params = p || {};
     app.className = 'scr-' + to;
@@ -164,8 +181,9 @@
     const pr = $('#prog'); if (pr) pr.style.width = ((c.pos + 1) / c.deck.length * 100) + '%';
     const pb = $('#play-btn'); if (pb) { pb.innerHTML = c.playing ? '⏸' : '▶'; pb.classList.toggle('on', c.playing); }
     $$('.pic-toggles .tog').forEach(b => { if (b.dataset.k) b.classList.toggle('off', !set()[b.dataset.k]); });
-    if (!silent) speakCard();
+    const h = silent ? null : speakCard();
     if (c.kind !== 'words') { const s = L.norm(stats()[d.id]); s.views++; stats()[d.id] = s; markDay(); save(); }
+    return h;
   }
   function wordOf(item) { const i = (card && card.alt[item.id]) || 0; return item.words[i % item.words.length]; }
   function hl(word, ch) {
@@ -173,29 +191,40 @@
     if (i < 0) return esc(word);
     return esc(word.slice(0, i)) + '<em>' + esc(ch) + '</em>' + esc(word.slice(i + 1));
   }
+  /** カードを読む。戻り値 { ms, done }（自動再生の待ち時間に使う） */
   function speakCard() {
-    const c = card, d = c.deck[c.pos];
-    if (!d) return;
-    if (c.kind === 'flash') AU.speak(set().showWordInFlash ? kanaSay(d.char) + '、 ' + wordOf(d)[0] : kanaSay(d.char));
-    else if (c.kind === 'picture') { const w = wordOf(d)[0]; AU.speak(d.char === 'を' ? w : d.char + '、 ' + w); }
-    else AU.speak(d.say || d.word);
+    const c = card, d = c && c.deck[c.pos];
+    if (!d) return { ms: 0, done: Promise.resolve() };
+    if (c.kind === 'flash') return AU.say(set().showWordInFlash ? [kanaPart(d.char), wordPart(wordOf(d)[0])] : [kanaPart(d.char)], { gap: 0.25 });
+    if (c.kind === 'picture') { const w = wordOf(d)[0]; return AU.say(d.char === 'を' ? [wordPart(w)] : [kanaPart(d.char), wordPart(w)], { gap: 0.25 }); }
+    // 保護者が追加したことばは音声が無いので端末の読み上げ
+    return AU.say([d.say ? ['?', d.say] : wordPart(d.word)]);
   }
   function moveCard(delta) {
-    const c = card; if (!c) return;
+    const c = card; if (!c) return null;
     c.pos = (c.pos + delta + c.deck.length) % c.deck.length;
     if (c.pos === 0 && delta > 0 && set().order === 'random') c.deck = L.shuffle(c.deck);
     AU.sfx('page');
-    showCard(delta);
+    return showCard(delta);
   }
   function togglePlay() {
     const c = card;
     c.playing = !c.playing;
-    if (c.playing) { speakCard(); schedule(); } else { clearTimeout(c.timer); c.timer = null; }
+    if (c.playing) schedule(speakCard()); else { clearTimeout(c.timer); c.timer = null; }
     const pb = $('#play-btn'); pb.innerHTML = c.playing ? '⏸' : '▶'; pb.classList.toggle('on', c.playing);
   }
-  function schedule() {
+  /**
+   * 自動再生：次のカードまでの時間 = max(設定の速さ, 音声の長さ + 0.25秒)。
+   * 速さを短くしても声が途中で切れない。長さが分からない読み上げは終わるのを待つ。
+   */
+  function schedule(h) {
     const c = card; clearTimeout(c.timer);
-    if (c.playing) c.timer = setTimeout(() => { if (card === c && c.playing) { moveCard(1); schedule(); } }, set().speed * 1000);
+    if (!c.playing) return;
+    const my = c.tick = (c.tick || 0) + 1, t0 = Date.now(), min = set().speed * 1000;
+    const advance = () => { if (card === c && c.playing && c.tick === my) schedule(moveCard(1)); };
+    if (!h) { c.timer = setTimeout(advance, min); return; }
+    if (h.ms != null) { c.timer = setTimeout(advance, Math.max(min, h.ms + 250)); return; }
+    h.done.then(() => { if (c.tick !== my) return; c.timer = setTimeout(advance, Math.max(250, min - (Date.now() - t0))); });
   }
 
   let swipeLock = 0;
@@ -208,8 +237,8 @@
       const dx = e.clientX - sx, dy = e.clientY - sy; sx = null;
       if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.2) {
         swipeLock = Date.now();
-        moveCard(dx < 0 ? 1 : -1);
-        if (card.playing) schedule();
+        const h = moveCard(dx < 0 ? 1 : -1);
+        if (card.playing) schedule(h);
       }
     }, { passive: true });
     el.addEventListener('pointercancel', () => { sx = null; });
@@ -282,11 +311,13 @@
 
   function ask(first) {
     const c = Q.cur;
-    const k = PACK.prompt(c.target);
-    const intro = first ? (Q.mode === 'similar' ? 'よく みてね。 ' : 'おとを きいて、 タッチしてね。 ') : '';
-    const text = intro + (Q.mode === 'similar' ? k + '、 は どっち？' : k);
+    const parts = [];
+    if (first) parts.push(Q.mode === 'similar' ? ['p:intro_similar', 'よく みてね。'] : ['p:intro_listen', 'おとを きいて、 タッチしてね。']);
+    parts.push(Q.mode === 'similar' ? ['which:' + c.target, PACK.prompt(c.target) + '、 は どっち？'] : promptPart(c.target));
     speaking(true);
-    AU.speak(text, { onend: () => { speaking(false); if (Q && Q.cur === c && !c.t0) c.t0 = Date.now(); } });
+    AU.say(parts, { gap: 0.3 }).done.then(() => { if (Q && Q.cur === c) { speaking(false); if (!c.t0) c.t0 = Date.now(); } });
+    // 正解したときの音声を先読みしておく（遅延なく褒められるように）
+    AU.preload(['retry:' + c.target, 'k:' + c.target]);
   }
   function speaking(on) { const sp = $('#speaker'); if (sp) sp.classList.toggle('talking', on); }
   function mascotMood(m) {
@@ -319,9 +350,10 @@
     updateStreak();
     const left = c.choices.filter(x => !c.wrong.has(x));
     if (c.wrong.size >= 2 || left.length === 1) { const ok = $('.choice[data-id="' + c.target + '"]'); if (ok) ok.classList.add('glow'); }
-    const say = ['おしいね！ もういっかい。 ', 'だいじょうぶ。 もういちど きいてね。 ', 'いいね、 もうすこし！ '][Math.min(c.wrong.size - 1, 2)];
+    const n = Math.min(c.wrong.size, 3);
+    const say = [null, 'おしいね！ もういっかい。', 'だいじょうぶ。 もういちど きいてね。', 'いいね、 もうすこし！'][n];
     speaking(true);
-    AU.speak(say + PACK.prompt(c.target), { onend: () => speaking(false) });
+    AU.say([['p:wrong' + n, say], promptPart(c.target)], { gap: 0.3 }).done.then(() => { if (Q && Q.cur === c) speaking(false); });
   }
 
   function onCorrect(btn) {
@@ -335,7 +367,7 @@
     btn.classList.remove('glow'); btn.classList.add('yay');
     mascotMood('happy');
     const r = btn.getBoundingClientRect(), x = r.left + r.width / 2, y = r.top + r.height / 2;
-    let wait;
+    let wait, voice;
     let gained = 0;
     if (firstTry) {
       Q.streak++;
@@ -350,31 +382,47 @@
       state.stars += gained; Q.starsEarned += gained;
       const text = tier === 1 ? 'だいせいかい！' : s + 'れんぞく！';
       const sub = learnedNew ? '「' + c.target + '」を おぼえた！' : tier >= 2 ? 'すごーい！' : '';
-      const voice = learnedNew ? 'またひとつおぼえたね！' : tier === 1 ? randomPraise() : (set().callName ? name() + '、 ' : '') + s + 'もん れんぞく！ ' + (tier === 4 ? 'ちゃんぴおんだね！' : 'すごーい！');
+      const part = tier >= 2 ? streakPart(s) : learnedNew ? praisePart(D.PRAISE_LEARNED) : randomPraise();
       AU.sfx(['', 'fanfare1', 'fanfare1', 'fanfare2', 'fanfare3'][tier]);
       later(() => AU.sfx('star'), 450);
       FX.correct(x, y, tier, text, sub);
-      AU.speak(voice);
-      wait = [0, 1700, 2300, 2700, 3300][tier];
+      voice = AU.say([part]);
+      // テンポ重視：通常 1.1〜2秒、連続正解の特別演出 2〜3秒で次へ
+      wait = tier === 1 ? clamp((voice.ms || 1400) + 150, 1100, 2000) : clamp((voice.ms || 2400) + 200, 2000, 3000);
     } else {
       Q.streak = 0;
       AU.sfx('correct');
       FX.gentle(x, y);
-      AU.speak('できたね！ ' + (c.target === 'を' ? 'を' : c.target) + ' だよ。');
-      wait = 1500;
+      voice = AU.say([['retry:' + c.target, c.target + '、 できたね！']]);
+      wait = clamp((voice.ms || 1400) + 150, 1100, 2000);
     }
+    Q.canSkipAt = Date.now() + 400;
     updateStreak();
     if (gained) { const pill = $('.stars-pill'); FX.flyStar(btn, pill, gained); later(() => { const sc = $('.star-count'); if (sc) sc.textContent = state.stars; }, 1300); }
     const reveals = checkRewards();
     save();
     dots();
-    later(async () => {
-      for (const rv of reveals) await showReveal(rv);
-      if (screen !== 'quiz' && screen !== 'similar') return;
-      if (set().autoNext) nextQuestion(false);
-      else showNextButton();
-    }, wait * set().effectLength);
+    Q.pending = { reveals, timer: null, started: false };
+    if (set().autoNext) Q.pending.timer = later(proceed, wait);
+    else showNextButton();
   }
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  /** 次の問題へ（自動、または演出中に画面をタップしたとき）。前の音声と演出はすぐ止める */
+  async function proceed() {
+    const p = Q && Q.pending;
+    if (!p || p.started) return;
+    p.started = true;
+    clearTimeout(p.timer);
+    AU.stop();
+    FX.clearOverlays();
+    for (const rv of p.reveals) await showReveal(rv);
+    if (screen !== 'quiz' && screen !== 'similar') return;
+    Q.pending = null;
+    nextQuestion(false);
+  }
+  /** 演出中のタップで先へ進めるか */
+  function canSkip() { return Q && Q.pending && !Q.pending.started && Date.now() >= (Q.canSkipAt || 0) && !FX.busy(); }
 
   function showNextButton() {
     const box = $('#choices');
@@ -397,7 +445,7 @@
     const h = $('#hint');
     h.innerHTML = '<span class="emoji">' + em + '</span><span class="kana-font">' + hl(w, it.char) + '</span>';
     h.hidden = false;
-    AU.speak(c.target === 'を' ? w + ' の を' : w + ' の ' + c.target);
+    AU.say([['hint:' + c.target, w + ' の ' + c.target]]);
   }
 
   function checkRewards() {
@@ -414,9 +462,9 @@
 
   function showReveal(rv) {
     if (rv.type === 'item') {
-      return FX.reveal({ kicker: 'なかま ゲット！', icon: rv.item.emoji, name: rv.item.name, onOpen: () => { AU.sfx('unlock'); AU.speak('やったー！ ' + rv.item.name + ' が なかまに なったよ！'); } });
+      return FX.reveal({ kicker: 'なかま ゲット！', icon: rv.item.emoji, name: rv.item.name, onOpen: () => { AU.sfx('unlock'); AU.say([['unlock:' + rv.item.id, rv.item.name + ' が きたよ！']]); } });
     }
-    return FX.reveal({ kicker: 'トロフィー ゲット！', icon: rv.item.icon, name: rv.item.name, onOpen: () => { AU.sfx('fanfare2'); AU.speak('トロフィー、 ゲット！ ' + rv.item.name.replace(/(\d+)/, '$1 ')); } });
+    return FX.reveal({ kicker: 'トロフィー ゲット！', icon: rv.item.icon, name: rv.item.name, onOpen: () => { AU.sfx('fanfare2'); AU.say([['trophy:' + rv.item.id, 'トロフィー ゲット！ ' + rv.item.name]]); } });
   }
 
   function sessionEnd() {
@@ -427,7 +475,8 @@
       '<div class="end-stars">⭐ <b>+' + Q.starsEarned + '</b></div>' +
       '<div class="end-btns"><button class="big-btn c-sky" data-act="again" aria-label="もっと">🔁</button><button class="big-btn c-sun" data-act="home" aria-label="おうち">🏠</button></div></div>';
     AU.sfx('fanfare1');
-    AU.speak('がんばったね！ ' + (Q.starsEarned ? 'ほしが ' + Q.starsEarned + 'こ ふえたよ。' : '') + ' もっと やる？');
+    const n = Q.starsEarned;
+    AU.say([['p:end', 'がんばったね！'], n > 0 && n <= 40 ? ['stars:' + n, 'ほしが ' + n + 'こ ふえたよ。'] : null, ['p:more', 'もっと やる？']], { gap: 0.35 });
   }
 
   // ===== なかま ずかん =====
@@ -441,13 +490,13 @@
         body = '<div class="zukan-grid">' + D.COLLECTION.map(c => {
           const open = state.unlocked.includes(c.id);
           const isNext = nextItem && nextItem.id === c.id;
-          return '<button class="z-card ' + (open ? 'open' : 'locked') + (isNext ? ' next' : '') + '" ' + (open ? 'data-act="z-say" data-say="' + esc(c.name) + '"' : 'data-act="z-locked"') + '>' +
+          return '<button class="z-card ' + (open ? 'open' : 'locked') + (isNext ? ' next' : '') + '" ' + (open ? 'data-act="z-say" data-key="w:' + esc(c.name) + '" data-say="' + esc(c.name) + '"' : 'data-act="z-locked"') + '>' +
             '<span class="z-art">' + c.emoji + '</span><span class="z-name">' + (open ? c.name : isNext ? '⭐' + c.need : '？') + '</span></button>';
         }).join('') + '</div>';
       } else {
         body = '<div class="zukan-grid trophies">' + D.TROPHIES.map(t => {
           const open = state.trophies.includes(t.id);
-          return '<button class="z-card ' + (open ? 'open' : 'locked') + '" ' + (open ? 'data-act="z-say" data-say="' + esc(t.name) + '"' : 'data-act="z-locked"') + '><span class="z-art">' + t.icon + '</span><span class="z-name">' + (open ? t.name : '？') + '</span></button>';
+          return '<button class="z-card ' + (open ? 'open' : 'locked') + '" ' + (open ? 'data-act="z-say" data-key="tn:' + t.id + '" data-say="' + esc(t.name) + '"' : 'data-act="z-locked"') + '><span class="z-art">' + t.icon + '</span><span class="z-name">' + (open ? t.name : '？') + '</span></button>';
         }).join('') + '</div>';
       }
       const toNext = nextItem ? Math.max(0, nextItem.need - state.stars) : 0;
@@ -560,12 +609,14 @@
   P.settings = function () {
     const row = (label, sub, ctl) => '<div class="prow"><div class="prow-l"><b>' + label + '</b>' + (sub ? '<small>' + sub + '</small>' : '') + '</div><div class="prow-r">' + ctl + '</div></div>';
     return '<section class="panel"><h2>音</h2>' +
-      row('声の音量', '読み上げ', slider('voiceVolume', 0, 1, 0.05, FMT.pct)) +
+      row('声の音量', '学習の声・褒めの声', slider('voiceVolume', 0, 1, 0.05, FMT.pct)) +
       row('効果音の音量', 'ファンファーレ・キラキラ音', slider('sfxVolume', 0, 1, 0.05, FMT.pct)) +
-      row('読み上げの速さ', '', slider('voiceRate', 0.6, 1.2, 0.05, FMT.rate)) +
+      row('読み上げの速さ', '端末の読み上げを使うときのみ', slider('voiceRate', 0.6, 1.2, 0.05, FMT.rate)) +
       row('マナーモードでも音を出す', 'iPhone/iPad（iOS 16.4以降）', sw('ignoreMute')) +
-      '<div class="pbtns"><button class="pbtn" data-act="test-voice">🔊 声をためす</button><button class="pbtn" data-act="test-sfx">🎺 効果音をためす</button></div>' +
-      '<p class="note" id="voice-info"></p></section>' +
+      row('学習の声', 'ひらがな・ことば・クイズの指示', voiceSelect('learn')) +
+      row('褒めの声', '正解・連続正解・なかま解放', voiceSelect('cheer')) +
+      '<div class="pbtns"><button class="pbtn" data-act="test-sfx">🎺 効果音をためす</button></div>' +
+      '<p class="note">' + creditText() + '</p><p class="note" id="voice-info"></p></section>' +
       '<section class="panel"><h2>正解の演出</h2>' +
       row('演出の強さ', '紙吹雪・星・光・虹など', seg('effects', [[0, 'なし'], [1, 'ひかえめ'], [2, 'ふつう'], [3, 'はなやか']])) +
       row('演出の長さ', '', seg('effectLength', [[0.7, 'みじかい'], [1, 'ふつう'], [1.4, 'ながい']])) +
@@ -578,10 +629,29 @@
       row('1回の問題数', '終わると「がんばったね」画面', seg('sessionLength', [[5, '5'], [8, '8'], [10, '10'], [15, '15'], [0, '∞']])) +
       row('正解後に自動で次へ', 'オフにすると ▶ ボタンで進む', sw('autoNext')) + '</section>' +
       '<section class="panel"><h2>カード</h2>' +
-      row('自動再生の間隔', '0.5〜5秒', slider('speed', 0.5, 5, 0.5, FMT.sec)) +
+      row('自動再生の間隔', '0.5〜5秒（声が言い終わるまでは次へ進みません）', slider('speed', 0.5, 5, 0.5, FMT.sec)) +
       row('順番', '', seg('order', [['ordered', '50音順'], ['random', 'ランダム']])) +
       row('もじカードに絵も表示', '', sw('showWordInFlash')) + '</section>';
   };
+
+  function voiceSelect(kind) {
+    const idx = AU.index(), cur = set()[kind === 'learn' ? 'voiceLearn' : 'voiceCheer'] || (idx && idx.defaults[kind]) || 'tts';
+    const opts = ((idx && idx[kind]) || []).map(v => [v.id, v.name + '（' + v.style + '）']).concat([['tts', '端末の読み上げ（従来）']]);
+    return '<div class="voice-pick"><select class="pinput" data-voice="' + kind + '" aria-label="' + (kind === 'learn' ? '学習の声' : '褒めの声') + '">' +
+      opts.map(([v, l]) => '<option value="' + esc(v) + '"' + (v === cur ? ' selected' : '') + '>' + esc(l) + '</option>').join('') +
+      '</select><button class="pbtn sm" data-act="voice-try" data-kind="' + kind + '" aria-label="試聴">▶</button></div>';
+  }
+  function creditText() {
+    const idx = AU.index();
+    return idx ? '音声：' + esc(idx.credits.join('、')) + '（VOICEVOX で事前に作成し、アプリに同梱）' : '';
+  }
+  async function applyVoices(withPrefetch) {
+    const t = withPrefetch ? toast('音声を準備しています…') : null;
+    let failed = 0;
+    await AU.usePacks(set().voiceLearn, set().voiceCheer, withPrefetch ? (d, n, f) => { failed = f; const el = $('.toast'); if (el && n) el.textContent = '音声を準備しています… ' + Math.round(d / n * 100) + '%'; } : null);
+    if (withPrefetch) toast(failed ? '一部の音声を取得できませんでした。インターネットにつないで選び直してください' : '音声の準備ができました（オフラインでも使えます）');
+    return t;
+  }
 
   let editing = null; // { id|null, word, emoji, photo, say }
   P.words = function () {
@@ -611,7 +681,7 @@
       '<p class="note">保存したファイル（.json）は「ファイル」アプリやiCloud Driveに置いておけば、別の端末でも復元できます。</p></section>' +
       (undo ? '<section class="panel"><h2>元に戻す</h2><p class="note">' + new Date(undo.at).toLocaleString('ja-JP') + ' の「' + esc(undo.reason) + '」の前の状態に戻せます。</p><button class="pbtn" data-act="undo">↩️ 元に戻す</button></section>' : '') +
       '<section class="panel danger-zone"><h2>学習記録のリセット</h2><p class="note">星・図鑑・文字ごとの記録をすべて消します（設定とことばは残ります）。誤操作防止のため確認の文字入力が必要です。直前の状態は「元に戻す」で復旧できます。</p><button class="pbtn danger" data-act="reset">記録をリセット…</button></section>' +
-      '<p class="note center">えいとのひらがな探検 v2 ・ 文字フォント：Klee One（Fontworks, SIL OFL 1.1）</p>';
+      '<p class="note center">えいとのひらがな探検 v3 ・ 文字フォント：Klee One（Fontworks, SIL OFL 1.1）' + (AU.index() ? '<br>' + creditText() : '') + '</p>';
   }
 
   function exportData() {
@@ -658,6 +728,8 @@
     const sheet = $('#sheet');
     if (sheet && !sheet.hidden && e.target === sheet) { sheet.hidden = true; return; }
     const b = e.target.closest('[data-act]');
+    // 正解の演出中は、画面のどこをタップしても次の問題へ（おうち・ヒント以外）
+    if ((screen === 'quiz' || screen === 'similar') && canSkip() && !(b && ['home', 'go', 'hint'].includes(b.dataset.act))) { AU.unlock(); proceed(); return; }
     if (!b) { if (e.target.closest('#bigcard') && Date.now() - swipeLock > 400) tapCard(); return; }
     if (b.disabled) return;
     const act = b.dataset.act;
@@ -670,16 +742,16 @@
         AU.sfx('pop');
         b.classList.add('pressed');
         if (to === 'quiz' || to === 'similar') { startQuiz(to === 'similar' ? 'similar' : 'listen'); go(to); }
-        else { go(to); if (to === 'zukan') AU.speak(b.dataset.say); }
+        else { go(to); if (to === 'zukan') AU.say([['mode:zukan', b.dataset.say]]); }
         break;
       }
-      case 'poke': { const m = $('.hero-mascot .mascot'); m.classList.remove('idle', 'happy'); void m.offsetWidth; m.classList.add('happy'); AU.sfx('pop'); AU.speak(['こんにちは！ ぽっけだよ。', name() + '、 いっしょに あそぼう！', 'ひらがな、 たのしいね！'][Math.floor(Math.random() * 3)]); setTimeout(() => { m.classList.remove('happy'); m.classList.add('idle'); }, 1600); break; }
+      case 'poke': { const m = $('.hero-mascot .mascot'); m.classList.remove('idle', 'happy'); void m.offsetWidth; m.classList.add('happy'); AU.sfx('pop'); AU.say([[['p:poke1', 'こんにちは！ ぽっけだよ。'], useNameClip() ? ['p:poke2', name() + '、 いっしょに あそぼう！'] : ['p:poke2n', 'いっしょに あそぼう！'], ['p:poke3', 'ひらがな、 たのしいね！']][Math.floor(Math.random() * 3)]]); setTimeout(() => { m.classList.remove('happy'); m.classList.add('idle'); }, 1600); break; }
       case 'gate': go('gate'); break;
       // カード
-      case 'prev': moveCard(-1); if (card.playing) schedule(); break;
-      case 'next': moveCard(1); if (card.playing) schedule(); break;
+      case 'prev': { const h = moveCard(-1); if (card.playing) schedule(h); break; }
+      case 'next': { const h = moveCard(1); if (card.playing) schedule(h); break; }
       case 'play': togglePlay(); break;
-      case 'tile': { AU.speak(kanaSay(b.dataset.ch)); b.classList.remove('boing'); void b.offsetWidth; b.classList.add('boing'); break; }
+      case 'tile': { AU.say([kanaPart(b.dataset.ch)]); b.classList.remove('boing'); void b.offsetWidth; b.classList.add('boing'); break; }
       case 'pic-tog': { const k = b.dataset.k; set()[k] = !set()[k]; save(); showCard(0, true); AU.sfx('tap'); break; }
       case 'pic-word': { const d = card.deck[card.pos]; card.alt[d.id] = ((card.alt[d.id] || 0) + 1) % d.words.length; showCard(0); break; }
       case 'sheet': $('#sheet').hidden = false; if (card && card.playing) togglePlay(); break;
@@ -690,12 +762,12 @@
       case 'replay': if (Q && Q.cur && !Q.cur.answered) ask(false); break;
       case 'answer': answer(b.dataset.id, b); break;
       case 'hint': hint(); break;
-      case 'next-q': nextQuestion(false); break;
+      case 'next-q': proceed(); break;
       case 'again': startQuiz(Q ? Q.mode : 'listen', Q && Q.override); go(screen); break;
       // ずかん
       case 'z-tab': go('zukan', { tab: b.dataset.tab }); break;
-      case 'z-say': AU.speak(b.dataset.say); b.classList.remove('boing'); void b.offsetWidth; b.classList.add('boing'); AU.sfx('pop'); break;
-      case 'z-locked': AU.sfx('soft'); AU.speak('ほしを あつめると なかまに なるよ'); break;
+      case 'z-say': AU.say([[b.dataset.key, b.dataset.say]]); b.classList.remove('boing'); void b.offsetWidth; b.classList.add('boing'); AU.sfx('pop'); break;
+      case 'z-locked': AU.sfx('soft'); AU.say([['p:locked', 'ほしを あつめると、 なかまに なるよ。']]); break;
       // ゲート
       case 'key': {
         const k = b.dataset.k, out = $('#gate-in');
@@ -742,13 +814,14 @@
         $$('[data-act="seg"][data-k="' + k + '"]').forEach(x => x.classList.toggle('on', x === b));
         break;
       }
-      case 'test-voice': AU.speak(randomPraise()); break;
+      case 'test-voice': AU.say([randomPraise()]); break;
       case 'test-sfx': AU.sfx('fanfare2'); break;
+      case 'voice-try': AU.say(b.dataset.kind === 'learn' ? [kanaPart('あ'), wordPart('あり'), ['p:intro_listen', 'おとを きいて、 タッチしてね。']] : [randomPraise()], { gap: 0.3 }); break;
       case 'test-fx': {
         const t = Number(b.dataset.t), r = b.getBoundingClientRect();
         AU.sfx(['', 'fanfare1', 'fanfare1', 'fanfare2', 'fanfare3'][t]);
         FX.correct(r.left + r.width / 2, r.top + r.height / 2, t, t === 1 ? 'だいせいかい！' : [0, 0, 3, 5, 10][t] + 'れんぞく！', t > 1 ? 'すごーい！' : '');
-        AU.speak(t === 1 ? randomPraise() : name() + '、 ' + [0, 0, 3, 5, 10][t] + 'もん れんぞく！ すごーい！');
+        AU.say([t === 1 ? randomPraise() : streakPart([0, 0, 3, 5, 10][t])]);
         break;
       }
       case 'test-unlock': { const it = D.COLLECTION[Math.floor(Math.random() * D.COLLECTION.length)]; showReveal({ type: 'item', item: it }); break; }
@@ -822,6 +895,12 @@
   });
   document.addEventListener('change', async e => {
     const t = e.target;
+    if (t.dataset && t.dataset.voice) {
+      set()[t.dataset.voice === 'learn' ? 'voiceLearn' : 'voiceCheer'] = t.value; save();
+      await applyVoices(true);
+      AU.say(t.dataset.voice === 'learn' ? [kanaPart('あ'), wordPart('あり')] : [randomPraise()], { gap: 0.3 });
+      return;
+    }
     if (t.dataset && t.dataset.set && t.type === 'checkbox') {
       set()[t.dataset.set] = t.checked; save();
       if (t.dataset.set === 'showWordInFlash' && card) showCard(0, true);
@@ -860,5 +939,19 @@
 
   go('home');
   if (loaded.from === 'v1') toast('前のバージョンの記録を引きつぎました');
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+  // 音声パックを読み込む（Service Worker がキャッシュするのでオフラインでも使える）
+  applyVoices(false).then(() => { AU.prefetchAll(); if (screen === 'parent') rerenderParent(); });
+
+  // 更新：新しい版が有効になったら、ホーム画面にいるとき（または次にホームへ戻ったとき）に1回だけ再読み込み
+  //       → iPad に古い音声・古いプログラムが残らない
+  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then(reg => {
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); });
+    }).catch(() => {});
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || window.__eitoReloaded) return;
+      if (screen === 'home') { window.__eitoReloaded = true; location.reload(); } else updatePending = true;
+    });
+  }
 })();
