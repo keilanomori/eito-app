@@ -18,19 +18,21 @@ async function main() {
   const page = info.find(t => t.type === 'page');
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise(r => ws.addEventListener('open', r));
-  let id = 0; const pending = new Map(), errors = [];
+  let id = 0; const pending = new Map(), errors = [], navs = []; let expectNav = 0;
   ws.addEventListener('message', ev => {
     const m = JSON.parse(ev.data);
     if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); return; }
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception ? m.params.exceptionDetails.exception.description : m.params.exceptionDetails.text);
     if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(m.params.args.map(a => a.value || a.description).join(' '));
+    if (m.method === 'Page.frameNavigated' && !m.params.frame.parentId) { if (expectNav > 0) expectNav--; else navs.push(m.params.frame.url); }
     if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: true, promptText: globalThis.PROMPT || '' });
   });
   const send = (method, params) => new Promise(r => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params: params || {} })); });
   const ev = async (expr) => { const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true }); if (r.result.exceptionDetails) throw new Error(expr + ' => ' + JSON.stringify(r.result.exceptionDetails.exception && r.result.exceptionDetails.exception.description)); return r.result.result.value; };
   const shot = async (name) => { const r = await send('Page.captureScreenshot', { format: 'png' }); fs.writeFileSync(path.join(OUT, name + '.png'), Buffer.from(r.result.data, 'base64')); };
   const device = async (w, h, dpr) => { await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: dpr, mobile: true }); await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 }); };
-  const click = sel => ev(`(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(!e) throw new Error('no ${sel.replace(/'/g, '')}'); e.click(); return true})()`);
+  // 要素が出るまで最大3秒待ってからクリック（出なければ画面の状態を添えてエラー）
+  const click = sel => ev(`new Promise((res, rej)=>{let n=0; const t=setInterval(()=>{const e=document.querySelector(${JSON.stringify(sel)}); if(e){clearInterval(t); e.click(); res(true)} else if(++n>30){clearInterval(t); rej(new Error('no ${sel.replace(/'/g, '')} | screen=' + ((document.querySelector('main')||{}).className) + ' reveal=' + !!document.querySelector('.reveal') + ' nav=' + performance.getEntriesByType('navigation').length + ' t=' + Math.round(performance.now()) + ' ctrl=' + !!(navigator.serviceWorker && navigator.serviceWorker.controller)))}},100)})`);
   const exists = sel => ev(`!!document.querySelector(${JSON.stringify(sel)})`);
   const tap = async sel => { // 実際のポインター入力（pointerdown → click）
     const r = await ev(`(()=>{const b=document.querySelector(${JSON.stringify(sel)}).getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2}})()`);
@@ -43,7 +45,7 @@ async function main() {
     await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: r.x + dx, y: r.y, button: 'left', clickCount: 1 });
   };
   await send('Runtime.enable'); await send('Page.enable');
-  const load = async () => { await send('Page.navigate', { url: BASE }); await sleep(1200); };
+  const load = async () => { expectNav++; await send('Page.navigate', { url: BASE }); await sleep(1200); };
 
   const DEVICES = [['iphone', 390, 844, 3], ['iphone-land', 844, 390, 3], ['ipad', 820, 1180, 2], ['ipad-land', 1180, 820, 2], ['ipad-mini', 744, 1133, 2]];
 
@@ -335,6 +337,7 @@ async function main() {
   const t0 = await ev('EITO.app.getQ().cur.target'); await click('.choice[data-id="' + t0 + '"]'); await sleep(300);
   ok(!(await exists('.fx-banner')), '演出「なし」では紙吹雪・バナーを出さない');
 
+  ok(navs.length === 0, '遊んでいる途中で勝手に再読み込みしない' + (navs.length ? ' ' + navs.length + '回: ' + navs.join(', ') : ''));
   ok(errors.length === 0, 'JavaScriptエラーなし' + (errors.length ? '\n    ' + errors.slice(0, 5).join('\n    ') : ''));
   console.log('\n' + pass + ' 件成功 / ' + fail + ' 件失敗  スクリーンショット: ' + OUT);
   ws.close(); chrome.kill();
