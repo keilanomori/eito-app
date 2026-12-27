@@ -1,5 +1,5 @@
 // ブラウザ通しテスト（Chrome/Edge を DevTools Protocol で操作。npm依存なし）
-// 使い方: node tools/serve.js 8080 を起動した状態で  node tests/e2e.js [スクリーンショット保存先]
+// 使い方: node tools/serve.js 8080 を起動した状態で  node tests/e2e.js [スクリーンショット保存先]（BASE=URL で接続先を変更）
 const { spawn } = require('child_process');
 const fs = require('fs'), path = require('path'), os = require('os');
 const OUT = process.argv[2] || path.join(os.tmpdir(), 'eito-shots');
@@ -47,6 +47,14 @@ async function main() {
   await send('Runtime.enable'); await send('Page.enable');
   const load = async () => { expectNav++; await send('Page.navigate', { url: BASE }); await sleep(1200); };
 
+  // 合成音声・音声ファイルを使っていないことを見張る（ページ読み込みのたびに仕込む）
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.__tts=0; try{ const o=speechSynthesis.speak.bind(speechSynthesis); speechSynthesis.speak=u=>{window.__tts++; return o(u)} }catch(e){}' });
+  const sfxLog = () => ev('(()=>{ if(!EITO.audio.__w){ const o=EITO.audio.sfx; EITO.audio.sfx=n=>{(window.__sfx=window.__sfx||[]).push(n); return o(n)}; EITO.audio.__w=1 } window.__sfx=[]; return true })()');
+  const kana = () => ev('document.querySelector(".bigcard .kana").textContent');
+  const pos = () => ev('EITO.app.getCard().pos');
+  // 正解の演出・なかま発表が終わって、次のカードを判定できる状態になるまで待つ（発表はタップで閉じる）
+  const ready = () => ev('new Promise(r=>{const t=setInterval(()=>{const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})); const c=EITO.app.getCard(); if(c && !c.pending && !document.querySelector(".reveal")){clearInterval(t);r()}},120)})');
+
   const DEVICES = [['iphone', 390, 844, 3], ['iphone-land', 844, 390, 3], ['ipad', 820, 1180, 2], ['ipad-land', 1180, 820, 2], ['ipad-mini', 744, 1133, 2]];
 
   console.log('起動・ホーム');
@@ -55,40 +63,108 @@ async function main() {
   await ev('localStorage.clear()');
   await load();
   ok(await exists('.modes .mode'), 'ホーム画面が表示される');
-  ok(await ev('document.querySelectorAll(".modes .mode").length') === 6, 'メニュー6つ');
+  ok(await ev('document.querySelectorAll(".modes .mode").length') === 4, 'メニュー4つ（もじカード・え と ことば・みぢかな ことば・ずかん）');
+  ok(!(await exists('[data-to="quiz"]')) && !(await exists('[data-to="similar"]')), '音声クイズ・そっくりもじ はなくなった');
   ok(await ev('document.fonts.check("600 100px \\"Klee One\\"", "あ")'), '教科書体風フォント(Klee One)が読み込まれる');
+  ok(await ev('!("speak" in EITO.audio) && !("say" in EITO.audio)'), '読み上げの機能がない（効果音だけ）');
   for (const [n, w, h, d] of DEVICES) { await device(w, h, d); await sleep(500); await shot('home-' + n); ok(await ev('document.documentElement.scrollWidth <= innerWidth + 1'), n + ': 横はみ出しなし'); }
 
-  console.log('もじカード');
+  console.log('もじカード 〇×');
   await device(1180, 820, 2);
   await tap('[data-to="flash"]'); await sleep(600);
+  await sfxLog();
   ok(await ev('document.querySelector("#card-count").textContent') === '1 / 46', 'カード 1/46');
-  ok(await ev('document.querySelector(".bigcard .kana").textContent') === 'あ', '50音順で「あ」から');
-  await click('.card-stage [data-act="next"]'); await sleep(300);
-  ok(await ev('document.querySelector(".bigcard .kana").textContent') === 'い', 'つぎ → い');
-  await swipe('#bigcard', -200); await sleep(400);
-  ok(await ev('document.querySelector(".bigcard .kana").textContent') === 'う', '左スワイプ → う');
-  await swipe('#bigcard', 200); await sleep(400);
-  ok(await ev('document.querySelector(".bigcard .kana").textContent') === 'い', '右スワイプ → い');
-  await click('.card-stage [data-act="prev"]'); await click('.card-stage [data-act="prev"]'); await sleep(200);
-  ok(await ev('document.querySelector(".bigcard .kana").textContent') === 'ん', 'まえ（先頭から）→ 最後の「ん」へ循環');
+  ok(await kana() === 'あ', '50音順で「あ」から');
+  ok(await exists('.judge.ok') && await exists('.judge.ng'), '〇 と × のボタン');
+  ok(await ev('getComputedStyle(document.querySelector(".judge.ok")).backgroundImage.includes("74, 222, 128") || getComputedStyle(document.querySelector(".judge.ok")).backgroundColor.includes("34, 197, 94")'), '〇 は緑');
+  ok(await ev('getComputedStyle(document.querySelector(".judge.ng")).backgroundImage.includes("248, 113, 113") || getComputedStyle(document.querySelector(".judge.ng")).backgroundColor.includes("239, 68, 68")'), '× は赤');
   await shot('flash-ipad-land');
-  ok(await ev('!!(EITO.audio.packs().learn && EITO.audio.packs().cheer)'), '同梱の音声パックを読み込み');
-  ok(await ev('EITO.audio.hasClip("k:あ") && EITO.audio.hasClip("praise:0") && EITO.audio.hasClip("streak:3")'), 'ひらがな・褒め・連続正解の音声がある');
-  ok(await ev('EITO.audio.clipMs("praise:0") <= 2000 && EITO.audio.clipMs("streak:10") <= 3000'), '褒め音声は2秒以内・連続正解は3秒以内');
+  // 〇
+  await tap('.judge.ok'); await sleep(450);
+  await shot('flash-correct');
+  ok(await exists('.fx-banner'), '〇 で正解の演出（バナー・紙吹雪）');
+  ok(await exists('#bigcard.yay'), 'カードが光る');
+  ok(await ev('EITO.app.getState().stars') === 1, '〇 で星+1');
+  ok(await ev('EITO.app.getState().stats.hiragana["あ"].first') === 1, '〇 を習熟度の記録に反映');
+  ok(await ev('window.__sfx.includes("fanfare1")'), 'ファンファーレの効果音');
+  ok(await ev('EITO.app.getCard().pending !== null') && await kana() === 'あ', '演出のあいだは同じカードのまま');
+  await sleep(1400);
+  ok(await exists('.reveal'), '星1つで「らいおん」解放演出');
+  await sleep(1000); await shot('reveal-lion');
+  ok(await ev('EITO.app.getState().unlocked.includes("lion")'), 'らいおん を図鑑に登録');
+  await ready();
+  ok(await kana() === 'い', '演出のあと自動で次の文字「い」へ');
+  // ×
+  await sfxLog();
+  const p0 = await pos();
+  await tap('.judge.ng'); await sleep(350);
+  ok(!(await exists('.fx-banner')) && !(await exists('.fx-rainbow')), '× では演出を出さない');
+  ok(await ev('JSON.stringify(window.__sfx)') === '["page"]', '× は否定的な音を出さない（ページをめくる音だけ） ' + await ev('JSON.stringify(window.__sfx)'));
+  ok(await ev('EITO.app.getState().stars') === 1, '× で星は減らない');
+  ok(await ev('EITO.app.getState().stats.hiragana["い"].wrong') === 1, '× を記録（習熟度に反映）');
+  ok(await pos() === p0 + 1 && await kana() === 'う', '× ですぐ次の文字へ');
+  // 再出題：3枚あとに「い」がもう一度
+  await tap('.judge.ok'); await sleep(250); await tap('.judge.ok'); await ready(); // う 〇（演出中のタップで先へ）
+  await tap('.judge.ok'); await sleep(250); await tap('.judge.ok'); await ready(); // え 〇
+  ok(await kana() === 'い', '× だった「い」を3枚あとに再出題');
+  ok(await ev('EITO.app.getCard().deck.length') === 47, '再出題の分だけデッキが増える');
+  // 演出中のスキップ
+  const st0 = await ev('(h=>JSON.stringify(h?[h.seen,h.first,h.wrong]:[0,0,0]))(EITO.app.getState().stats.hiragana["お"])');
+  await tap('.judge.ok'); await sleep(300);
+  const tSkip = Date.now();
+  await tap('.judge.ok');
+  await ev('new Promise(r=>{const t=setInterval(()=>{const c=EITO.app.getCard(); if(!c.pending || document.querySelector(".reveal")){clearInterval(t);r()}},20)})');
+  const dt = Date.now() - tSkip;
+  ok(dt < 400, '演出中に〇を押すとすぐ次のカードへ (' + dt + 'ms)');
+  await ready();
+  ok(await kana() === 'お' && await ev('(h=>JSON.stringify(h?[h.seen,h.first,h.wrong]:[0,0,0]))(EITO.app.getState().stats.hiragana["お"])') === st0, 'スキップの〇は次の文字の判定にしない');
+  await sleep(200);
+  ok(!(await exists('.fx-banner')), '前の演出を片付ける');
+  // 連続正解（い・お の時点で連続3）
+  ok(await ev('EITO.app.getCard().streak') === 3, '連続正解を数える（3）');
+  ok(await ev('!document.querySelector("#streak").hidden && document.querySelector("#streak").textContent.includes("3")'), '画面上部に 🔥3');
+  async function correct(shotName, wait) {
+    await ready(); await tap('.judge.ok');
+    if (shotName) { await sleep(wait || 700); await shot(shotName); }
+  }
+  // いったん × で連続を切って、3・5・10連続の演出を確かめる
+  await ready(); await tap('.judge.ng'); await sleep(300);
+  ok(await ev('EITO.app.getCard().streak') === 0 && await ev('document.querySelector("#streak").hidden'), '× で連続がリセット');
+  await correct(); await correct(); await correct('flash-streak3', 600);
+  ok(await exists('.fx-rainbow'), '3連続で虹の演出');
+  ok(await ev('window.__sfx.includes("fanfare2")'), '3連続で特別なファンファーレ');
+  await correct(); await correct('flash-streak5', 700);
+  ok(await exists('.fx-rays'), '5連続で光線・星の雨の演出');
+  ok(await exists('.fx-mascot.big'), 'キャラクターが大きくジャンプ');
+  for (let i = 0; i < 4; i++) await correct();
+  await correct('flash-streak10', 900);
+  ok(await exists('.fx-trophy'), '10連続でトロフィー・花火の演出');
+  ok(await ev('window.__sfx.includes("fanfare3")'), '10連続で特別なファンファーレ');
+  await ready();
+  const st = await ev('EITO.app.getState()');
+  ok(st.totalCorrect === 14 && st.bestStreak === 10, '累計正解14・最高連続10 (' + st.totalCorrect + ',' + st.bestStreak + ')');
+  ok(['first', 's3', 's5', 's10'].every(t => st.trophies.includes(t)), 'トロフィー獲得（はじめて・3・5・10連続）');
+  ok(st.stars === 14 + 1 + (1 + 2 + 1 + 1 + 3), '星を獲得（3・5・6・9・10連続のボーナス込み 23） ' + st.stars);
+  ok(st.days.length === 1, '学習日を記録');
+  ok(await ev('window.__tts') === 0, '合成音声（端末の読み上げ）を一度も使わない');
+
+  console.log('自動再生・設定');
   await ev('EITO.app.getState().settings.speed = 0.5');
-  // 自動再生：0.5秒指定でも、音声が終わる前に次のカードへ進まない
-  await ev('window.__flips=[]; window.__fp=setInterval(()=>{const p=EITO.app.getCard().pos; const l=__flips[__flips.length-1]; if(!l||l.p!==p) __flips.push({p, t:Date.now(), ms: EITO.audio.last && EITO.audio.last.clips ? EITO.audio.clipMs(EITO.audio.last.keys[0]) + (EITO.audio.last.keys[1] ? EITO.audio.clipMs(EITO.audio.last.keys[1]) + 250 : 0) : 0})},30)');
-  await click('#play-btn'); await sleep(4000);
+  await ev('window.__flips=[]; window.__fp=setInterval(()=>{const p=EITO.app.getCard().pos; const l=__flips[__flips.length-1]; if(!l||l.p!==p) __flips.push({p, t:Date.now()})},20)');
+  await click('#play-btn'); await sleep(2300);
   const flips = await ev('(clearInterval(__fp), __flips)');
-  const autoPos = await ev('EITO.app.getCard().pos');
-  ok(autoPos >= 2, '自動再生で進む (pos=' + autoPos + ')');
-  const gaps = flips.slice(1).map((f, i) => [f.t - flips[i].t, flips[i].ms]);
-  ok(gaps.length >= 1 && gaps.every(([g, ms]) => g >= Math.max(500, ms) - 60), '自動再生は音声の長さと指定速度の長い方を待つ ' + JSON.stringify(gaps));
+  ok(flips.length >= 4, '自動再生で進む (' + (flips.length - 1) + '枚)');
+  const gaps = flips.slice(1).map((f, i) => f.t - flips[i].t);
+  ok(gaps.every(g => g >= 440), '指定の速さ（0.5秒）で進む ' + JSON.stringify(gaps));
+  await tap('.judge.ok'); const pj = await pos(); await sleep(900);
+  ok(await pos() === pj, '自動再生中でも〇の演出中は進まない');
+  await ready(); await sleep(800);
+  ok(await ev('EITO.app.getCard().playing') && await pos() > pj + 1, '演出のあと自動再生を再開');
   await click('#play-btn');
-  const p1 = await ev('EITO.app.getCard().pos'); await sleep(900);
-  ok(await ev('EITO.app.getCard().pos') === p1, '一時停止で止まる');
+  const p1 = await pos(); await sleep(900);
+  ok(await pos() === p1, '一時停止で止まる');
   await click('[data-act="sheet"]'); await sleep(300); await shot('flash-sheet');
+  ok(!(await exists('[data-set=voiceVolume]')) && !(await exists('[data-voice]')), '設定に声の項目がない');
   await ev('(()=>{const r=document.querySelector("[data-set=speed]"); r.value="3.5"; r.dispatchEvent(new Event("input",{bubbles:true}))})()');
   ok(await ev('EITO.app.getState().settings.speed') === 3.5, '速度スライダー 3.5秒');
   await click('[data-act="order"][data-v="random"]');
@@ -97,14 +173,33 @@ async function main() {
   await click('[data-act="sheet-close"]'); await sleep(300);
   ok(await exists('.flash-word'), 'カードに絵とことばを表示');
   await shot('flash-with-word');
+  await click('[data-act="home"]'); await click('[data-to="flash"]'); await sleep(500);
+  const order = await ev('EITO.app.getCard().deck.map(d=>d.id).join("")');
+  ok(order !== (await ev(`EITO.data.PACKS.hiragana.items.map(i=>i.id).join("")`)), 'ランダム順で出題');
+  ok(await ev('new Set(EITO.app.getCard().deck.map(d=>d.id)).size') === 46, 'ランダムでも46文字すべて');
   await ev('(()=>{const s=EITO.app.getState().settings; s.order="ordered"; s.showWordInFlash=false})()');
-  await device(390, 844, 3); await click('[data-act="home"]'); await click('[data-to="flash"]'); await sleep(500); await shot('flash-iphone');
-  ok(await ev('getComputedStyle(document.querySelector(".card-foot .arrow-btn.foot")).display') !== 'none', 'iPhone縦: 下にまえ/つぎボタン');
+  // 端末ごとの配置：文字が大きく、〇×が画面内で文字と重ならない
+  await click('[data-act="home"]'); await click('[data-to="flash"]'); await sleep(500);
+  for (const [n, w, h, d] of DEVICES) {
+    await device(w, h, d); await sleep(450);
+    const m = await ev('(()=>{const k=document.querySelector(".bigcard .kana").getBoundingClientRect(), o=document.querySelector(".judge.ok").getBoundingClientRect(), g=document.querySelector(".judge.ng").getBoundingClientRect(), fs=parseFloat(getComputedStyle(document.querySelector(".bigcard .kana")).fontSize); return {fs, minSide: Math.min(innerWidth, innerHeight), inView: [o,g].every(r=>r.bottom<=innerHeight+1 && r.right<=innerWidth+1 && r.left>=-1), btn: Math.min(o.width,o.height,g.width,g.height), overlap: k.bottom > Math.min(o.top,g.top)+4, sw: document.documentElement.scrollWidth<=innerWidth+1}})()');
+    ok(m.inView && m.sw, n + ': 〇×が画面内に収まる');
+    ok(m.btn >= 70, n + ': 〇×が大きい (' + Math.round(m.btn) + 'px)');
+    ok(m.fs >= m.minSide * 0.38, n + ': ひらがなを大きく表示 (' + Math.round(m.fs) + 'px)');
+    ok(!m.overlap, n + ': 文字とボタンが重ならない');
+    await shot('flash-' + n);
+  }
+  await device(1180, 820, 2);
 
   console.log('え と ことば');
   await click('[data-act="home"]'); await click('[data-to="picture"]'); await sleep(500);
-  await shot('picture-iphone');
   ok(await ev('document.querySelector(".pic-word em").textContent') === 'あ', 'ことばの中の文字を強調');
+  await click('.card-stage [data-act="next"]'); await sleep(300);
+  ok(await ev('document.querySelector(".pic-kana .kana-font").textContent') === 'い', 'つぎ → い');
+  await swipe('#bigcard', -200); await sleep(400);
+  ok(await ev('document.querySelector(".pic-kana .kana-font").textContent') === 'う', '左スワイプ → う');
+  await swipe('#bigcard', 200); await sleep(400);
+  ok(await ev('document.querySelector(".pic-kana .kana-font").textContent') === 'い', '右スワイプ → い');
   await click('[data-act="pic-tog"][data-k="picShowKana"]'); await sleep(200);
   ok(await exists('.pic-kana.hidden-part'), 'ひらがなを隠す');
   await click('[data-act="pic-tog"][data-k="picShowArt"]'); await sleep(200);
@@ -116,137 +211,28 @@ async function main() {
   const w1 = await ev('document.querySelector(".pic-word").textContent');
   await click('[data-act="pic-word"]'); await sleep(200);
   ok(await ev('document.querySelector(".pic-word").textContent') !== w1, 'べつのことばに切替');
-  await device(1180, 820, 2); await click('[data-act="home"]'); await click('[data-to="picture"]'); await sleep(500); await shot('picture-ipad-land');
+  await shot('picture-ipad-land');
+  await device(390, 844, 3); await sleep(300); await shot('picture-iphone');
+  await device(1180, 820, 2);
 
   console.log('みぢかな ことば');
   await click('[data-act="home"]'); await click('[data-to="words"]'); await sleep(500);
   ok(await ev('document.querySelectorAll(".word-tiles .tile").length') === 3, '「えいと」が3文字のタイル');
   await click('.tile'); await shot('words-ipad-land');
 
-  console.log('音声クイズ');
-  await click('[data-act="home"]'); await click('[data-to="quiz"]'); await sleep(800);
-  ok(await exists('.choice'), '選択肢が表示される');
-  const q0 = await ev('EITO.app.getQ().cur');
-  ok(q0.choices.length === 2, '初めての文字は2択から（自動難易度） n=' + q0.choices.length);
-  // 連続タップしても声が重ならない
-  await ev('EITO.audio.unlock(), true');
-  for (let i = 0; i < 6; i++) await click('#speaker');
-  await sleep(900);
-  const maxPlay = await ev('new Promise(r=>{let m=0; const t=setInterval(()=>{m=Math.max(m, EITO.audio.playingCount())},20); setTimeout(()=>{clearInterval(t); r(m)},1500)})');
-  ok(maxPlay <= (await ev('EITO.audio.last.keys.length')), 'スピーカーを連続タップしても音声が重ならない（同時再生 ' + maxPlay + '）');
-  ok(!(await ev('speechSynthesis.speaking && EITO.audio.playingCount() > 0')), '同梱音声と端末の読み上げが同時に鳴らない');
-  await shot('quiz-ipad-land');
-  // わざと間違える
-  const wrong = q0.choices.find(c => c !== q0.target);
-  await click('.choice[data-id="' + wrong + '"]'); await sleep(400);
-  ok(await ev(`document.querySelector('.choice[data-id="${wrong}"]').classList.contains('nope')`), '不正解はやさしく揺れて薄くなる');
-  ok(await ev(`EITO.app.getState().stats.hiragana["${q0.target}"].wrong`) === 1, '不正解を記録');
-  ok(await ev(`document.querySelector('.choice[data-id="${q0.target}"]').classList.contains('glow')`), '残り1つになったら正解を光らせる');
-  await shot('quiz-wrong');
-  await click('.choice[data-id="' + q0.target + '"]'); await sleep(200);
-  ok(await ev('EITO.app.getState().stars') === 0, '再回答の正解では星は増えない（学習成果のみ）');
-  await sleep(2200);
-  // 正解を続ける
-  async function answerRight(label, shotAt) {
-    await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); if(q&&q.cur&&!q.busy&&document.querySelector(".choice:not(:disabled)")){clearInterval(t);r()}},100)})');
-    const t = await ev('EITO.app.getQ().cur.target');
-    await tap('.choice[data-id="' + t + '"]');
-    if (shotAt) { await sleep(shotAt); await shot(label); }
-  }
-  await answerRight('quiz-correct-1', 450);
-  ok(await ev('EITO.app.getState().stars') === 1, '初回正解で星+1');
-  ok(await ev('/^praiseN?:/.test(EITO.audio.last.keys[0])'), '正解で褒め音声');
-  await sleep(2000);
-  ok(await exists('.reveal'), '星1つで「らいおん」解放演出');
-  await sleep(1200); await shot('reveal-lion');
-  ok(await ev('EITO.app.getState().unlocked.includes("lion")'), 'らいおん を図鑑に登録');
-  await ev('document.querySelector(".reveal").dispatchEvent(new PointerEvent("pointerup",{bubbles:true}))'); await sleep(900);
-  await ev('new Promise(r=>{const t=setInterval(()=>{if(!document.querySelector(".reveal")){clearInterval(t);r()}},100)})');
-  await answerRight();
-  await sleep(300);
-  await answerRight('quiz-streak3', 700);
-  ok(await ev('EITO.app.getQ().streak') === 3, '3連続正解');
-  ok(await exists('.fx-rainbow'), '3連続で虹の演出');
-  ok(await ev('EITO.audio.last.keys[0]') === 'streak:3' || await ev('EITO.audio.last.keys[0]') === 'streakN:3', '3連続の特別な褒め音声');
-  // 演出中でもタップで次の問題へ（前の音声は止める）
-  const tSkip = await ev("Date.now()");
-  await ev('document.querySelector(".quiz-stage, main, body").dispatchEvent(new PointerEvent("pointerup",{bubbles:true}))');
-  await ev('document.querySelector(".scr-quiz, main, body").click()');
-  // 次の問題、または「なかま ゲット」の画面（星がたまったとき）がすぐ出ればよい
-  await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); if(document.querySelector(".reveal") || (q.cur && !q.pending && document.querySelector(".choice:not(:disabled)"))){clearInterval(t);r()}},30)})');
-  const dt = (await ev("Date.now()")) - tSkip;
-  await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})); if(q.cur && !q.pending && !document.querySelector(".reveal") && document.querySelector(".choice:not(:disabled)")){clearInterval(t);r()}},200)})');
-  ok(dt < 1500, '演出中のタップですぐ次の問題へ (' + dt + 'ms)');
-  await sleep(700);
-  ok(!(await exists('.fx-rainbow')) && !(await exists('.fx-banner')), '前の演出を片付ける');
-  ok(!/^streak/.test(await ev('EITO.audio.last.keys[0]')), '前の褒め音声は止めて次の問題の音声へ');
-  ok(await ev('EITO.app.getState().stars') === 4, '3連続ボーナス（星 1+1+(1+1)=4）');
-  await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); if(q.cur && !q.busy && !document.querySelector(".reveal")){clearInterval(t);r()} else { const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})) }},300)})');
-  await answerRight();
-  await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})); if(q.cur && !q.busy && !document.querySelector(".reveal")){clearInterval(t);r()}},300)})');
-  await answerRight(); await sleep(700);
-  ok(await ev('EITO.app.getQ().streak') === 5, '5連続正解');
-  ok(await exists('.fx-rays'), '5連続で光線・星の雨の演出');
-  ok(await exists('.fx-mascot.big'), 'キャラクターが大きくジャンプ');
-  await shot('quiz-streak5');
-  // セッション終了まで
-  for (let i = 0; i < 6; i++) {
-    const done = await ev('!!document.querySelector(".session-end")');
-    if (done) break;
-    await ev('new Promise(r=>{const t=setInterval(()=>{const q=EITO.app.getQ(); const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})); if(document.querySelector(".session-end") || (q.cur && !q.busy && !document.querySelector(".reveal") && document.querySelector(".choice:not(:disabled)"))){clearInterval(t);r()}},300)})');
-    if (await ev('!!document.querySelector(".session-end")')) break;
-    await answerRight();
-  }
-  await ev('new Promise(r=>{const t=setInterval(()=>{const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})); if(document.querySelector(".session-end")){clearInterval(t);r()}},300)})');
-  ok(await exists('.session-end'), '8問で「がんばったね」画面');
-  await sleep(600); await shot('quiz-end');
-  const st = await ev('EITO.app.getState()');
-  ok(st.totalCorrect === 7 && st.bestStreak === 7, '累計正解7・最高連続7 (' + st.totalCorrect + ',' + st.bestStreak + ')');
-  ok(st.trophies.includes('first') && st.trophies.includes('s3') && st.trophies.includes('s5'), 'トロフィー獲得（はじめて・3連続・5連続）');
-  ok(st.days.length === 1, '学習日を記録');
-  await click('[data-act="again"]'); await sleep(800);
-  ok(await exists('.choice'), 'もっと → 新しいセッション');
-  ok(await ev('EITO.app.getQ().streak') === 0 && await ev('EITO.app.getState().stars') === st.stars, '連続が途切れても星は減らない');
-
-  console.log('4択・iPhone/iPad の配置');
-  await ev('window.__mark4 = 1; EITO.app.getState().settings.choices="4"'); await click('[data-act="home"]');
-  const homeInfo = await ev('new Promise(r=>{let n=0; const t=setInterval(()=>{n++; if(document.querySelector("[data-to=quiz]") || n>50){clearInterval(t); r({ok:!!document.querySelector("[data-to=quiz]"), mark: window.__mark4===1, scr: document.querySelector("main") && document.querySelector("main").className, reveal: !!document.querySelector(".reveal")})}},100)})');
-  ok(homeInfo.ok && homeInfo.mark, 'おうちボタンでホームへ（再読み込みなし）' + (homeInfo.ok && homeInfo.mark ? '' : ' ' + JSON.stringify(homeInfo)));
-  if (!homeInfo.ok) await click('[data-act="home"]');
-  await click('[data-to="quiz"]'); await sleep(800);
-  ok(await ev('EITO.app.getQ().cur.choices.length') === 4, '4択設定');
-  await shot('quiz4-ipad-land');
-  for (const [n, w, h, d] of DEVICES) {
-    await device(w, h, d); await sleep(400);
-    const fit = await ev('(()=>{const b=[...document.querySelectorAll(".choice")].map(e=>e.getBoundingClientRect()); return b.every(r=>r.bottom<=innerHeight+2 && r.right<=innerWidth+2 && r.width>60)})()');
-    ok(fit, n + ': 4択が画面内に収まる'); await shot('quiz4-' + n);
-  }
-  await ev('EITO.app.getState().settings.choices="3"'); await click('[data-act="home"]'); await click('[data-to="quiz"]'); await sleep(800);
-  for (const [n, w, h, d] of DEVICES) { await device(w, h, d); await sleep(300); ok(await ev('[...document.querySelectorAll(".choice")].every(e=>{const r=e.getBoundingClientRect(); return r.bottom<=innerHeight+2 && r.width>60})'), n + ': 3択が画面内'); await shot('quiz3-' + n); }
-  await ev('EITO.app.getState().settings.choices="auto"');
-
-  console.log('そっくり もじ');
-  await device(1180, 820, 2);
-  await click('[data-act="home"]'); await click('[data-to="similar"]'); await sleep(800);
-  const sq = await ev('EITO.app.getQ().cur');
-  const pairOK = await ev(`EITO.data.PACKS.hiragana.similarPairs.some(p=>p.includes("${sq.target}") && p.every(x=>${JSON.stringify(sq.choices)}.includes(x)))`);
-  ok(pairOK, 'そっくりペアが選択肢に並ぶ: ' + sq.choices.join(' '));
-  await shot('similar');
-
-  console.log('ヒント');
-  await click('[data-act="hint"]'); await sleep(300);
-  ok(await exists('#hint:not([hidden]) .emoji'), 'ヒントで絵とことばを表示');
-  ok(await ev(`EITO.app.getState().stats.hiragana["${sq.target}"].hints`) >= 1, 'ヒント使用を記録');
-
   console.log('ずかん');
   await click('[data-act="home"]'); await click('[data-to="zukan"]'); await sleep(500);
   ok(await ev('document.querySelectorAll(".z-card.open").length') === (await ev('EITO.app.getState().unlocked.length')), '解放済みだけカラー表示');
   ok(await exists('.z-card.next'), '次のなかまを表示');
+  await click('.z-card.open'); await sleep(200);
   await shot('zukan');
   await click('[data-act="z-tab"][data-tab="trophy"]'); await sleep(300); await shot('zukan-trophy');
+  ok(await ev('document.querySelectorAll(".trophies .z-card.open").length') >= 4, '獲得したトロフィーを表示');
   await device(390, 844, 3); await sleep(300); await shot('zukan-iphone');
 
   console.log('保護者ゲート・管理画面');
+  // 苦手な文字を2つ用意（× が続いた記録）
+  await ev('(()=>{const L=EITO.learner, h=EITO.app.getState().stats.hiragana; let t=Date.now()-9e6; for(const id of ["ぬ","ね"]){ let s; for(const o of ["ok","wrong","wrong"]) s=L.record(s,o,3000,t+=7e5); h[id]=s } })()');
   await device(820, 1180, 2);
   await click('[data-act="home"]'); await click('[data-act="gate"]'); await sleep(300);
   await click('[data-k="1"]'); await click('[data-k="OK"]'); await sleep(300);
@@ -260,6 +246,11 @@ async function main() {
   await click('.hm[data-id="あ"]'); await sleep(200);
   ok(await exists('.modal .md-list'), '文字の詳細を表示'); await shot('parent-detail');
   await click('.modal [data-close]');
+  await click('[data-act="weak-cards"]'); await sleep(500);
+  ok(await ev('(()=>{const d=EITO.app.getCard().deck.map(x=>x.id), h=EITO.app.getState().stats.hiragana; return d.includes("ぬ") && d.includes("ね") && d.length < 46 && d.every(id=>["weak","learning"].includes(EITO.learner.level(h[id])))})()'), '苦手・練習中の文字だけで もじカード');
+  await tap('.judge.ok'); await sleep(200); await tap('.judge.ok'); await ready();
+  await click('[data-act="home"]'); await click('[data-act="gate"]'); await sleep(300);
+  { const a2 = await ev('eval(document.querySelector(".gate-q").textContent.split("＝")[0].replace("＋","+"))'); for (const ch of String(a2)) await click('[data-k="' + ch + '"]'); await click('[data-k="OK"]'); await sleep(400); }
   await click('[data-act="ptab"][data-tab="range"]'); await sleep(200);
   await click('[data-act="preset"][data-p="name"]'); await sleep(200);
   ok(JSON.stringify(await ev('EITO.app.getState().settings.range')) === JSON.stringify(['い', 'え', 'と']), 'なまえの文字（え・い・と）を範囲指定');
@@ -275,24 +266,15 @@ async function main() {
   ok(await ev('EITO.app.getState().settings.effectLength') === 1.4, '演出の長さ：ながい');
   await ev('(()=>{const r=document.querySelector("[data-set=sfxVolume]"); r.value="0.3"; r.dispatchEvent(new Event("input",{bubbles:true}))})()');
   ok(await ev('EITO.app.getState().settings.sfxVolume') === 0.3, '効果音の音量');
-  ok(await ev('document.querySelectorAll("[data-voice=learn] option").length') >= 2 && await ev('document.querySelectorAll("[data-voice=cheer] option").length') >= 2, '学習の声・褒めの声を個別に選べる');
-  ok(await ev('/VOICEVOX:/.test(document.querySelector(".scr-parent, body").textContent)'), 'VOICEVOX のクレジット表記');
-  const alt = await ev('EITO.audio.index().cheer.map(v=>v.id).find(id=>id!==EITO.audio.packs().cheer.id)');
-  if (alt) {
-    const learnBefore = await ev('EITO.audio.packs().learn.id');
-    await ev('(()=>{const s=document.querySelector("[data-voice=cheer]"); s.value="' + alt + '"; s.dispatchEvent(new Event("change",{bubbles:true}))})()');
-    await ev('new Promise(r=>{const t=setInterval(()=>{if(EITO.audio.packs().cheer && EITO.audio.packs().cheer.id==="' + alt + '"){clearInterval(t);r()}},100)})');
-    ok(await ev('EITO.app.getState().settings.voiceCheer') === alt && await ev('EITO.audio.packs().learn.id') === learnBefore, '褒めの声だけを切り替え（学習の声はそのまま）');
-    await ev('(()=>{const s=document.querySelector("[data-voice=cheer]"); s.value="tts"; s.dispatchEvent(new Event("change",{bubbles:true}))})()'); await sleep(400);
-    ok(await ev('EITO.audio.packs().cheer === null && !EITO.audio.hasClip("praise:0") && EITO.audio.hasClip("k:あ")'), '褒めの声を端末の読み上げに');
-    await ev('(()=>{const s=document.querySelector("[data-voice=cheer]"); s.value=EITO.audio.index().defaults.cheer; s.dispatchEvent(new Event("change",{bubbles:true}))})()'); await sleep(600);
-  }
+  ok(!(await exists('[data-voice]')) && !(await exists('[data-act="test-voice"]')) && !(await exists('[data-set=choices]')), '保護者設定に声・クイズの項目がない');
+  ok(!/VOICEVOX/.test(await ev('document.body.textContent')), 'VOICEVOX の表記がない');
   await shot('parent-settings');
   await click('[data-act="test-fx"][data-t="4"]'); await sleep(900); await shot('fx-test-10streak');
   ok(await exists('.fx-trophy'), '10連続演出（トロフィー）');
   await sleep(3500);
   await click('[data-act="ptab"][data-tab="words"]'); await sleep(200);
   await click('[data-act="w-new"]'); await sleep(200);
+  ok(!(await exists('#wf-say')) && !(await exists('[data-act="w-try"]')), 'ことばの追加に読み上げ欄がない');
   await ev('document.querySelector("#wf-word").value="じいじ"');
   await click('[data-act="wf-emoji"][data-e="👴"]');
   await click('[data-act="w-save"]'); await sleep(200);
@@ -333,9 +315,16 @@ async function main() {
   ok(await ev('EITO.app.getState().stars') === 9 && await ev('EITO.app.getState().stats.hiragana["え"].first') === 3, '旧版の星と記録を引きつぐ');
 
   console.log('演出オフ');
-  await ev('EITO.app.getState().settings.effects=0'); await click('[data-to="quiz"]'); await sleep(700);
-  const t0 = await ev('EITO.app.getQ().cur.target'); await click('.choice[data-id="' + t0 + '"]'); await sleep(300);
-  ok(!(await exists('.fx-banner')), '演出「なし」では紙吹雪・バナーを出さない');
+  await ev('EITO.app.getState().settings.effects=0'); await click('[data-to="flash"]'); await sleep(700);
+  const s0 = await ev('EITO.app.getState().stars');
+  await tap('.judge.ok'); await sleep(300);
+  ok(!(await exists('.fx-banner')) && !(await exists('.fx-confetti, .fx-rainbow')), '演出「なし」では紙吹雪・バナーを出さない');
+  ok(await ev('EITO.app.getState().stars') === s0 + 1, '演出「なし」でも星は増える');
+  await ready();
+
+  console.log('通信');
+  ok(await ev('performance.getEntriesByType("resource").every(e=>!/\\/voice\\/|\\.mp3/.test(e.name))'), '音声ファイルを読み込まない');
+  ok(await ev('window.__tts') === 0, '合成音声を使わない');
 
   ok(navs.length === 0, '遊んでいる途中で勝手に再読み込みしない' + (navs.length ? ' ' + navs.length + '回: ' + navs.join(', ') : ''));
   ok(errors.length === 0, 'JavaScriptエラーなし' + (errors.length ? '\n    ' + errors.slice(0, 5).join('\n    ') : ''));

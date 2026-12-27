@@ -9,25 +9,17 @@
   const APP_MARK = 'eito-hiragana-tanken';
 
   const SETTING_RULES = {
-    voiceVolume: { def: 0.9, num: [0, 1] },
     sfxVolume: { def: 0.7, num: [0, 1] },
-    voiceRate: { def: 0.85, num: [0.5, 1.3] },
     effects: { def: 2, num: [0, 3], int: true },         // 0なし 1ひかえめ 2ふつう 3はなやか
     effectLength: { def: 1, num: [0.6, 1.6] },
     callName: { def: true, bool: true },
     childName: { def: 'えいと', str: 12 },
-    choices: { def: 'auto', one: ['auto', '2', '3', '4'] },
-    similarMix: { def: true, bool: true },
-    sessionLength: { def: 8, one: [5, 8, 10, 15, 0] },
-    autoNext: { def: true, bool: true },
     speed: { def: 2, num: [0.5, 5] },
     order: { def: 'ordered', one: ['ordered', 'random'] },
     showWordInFlash: { def: false, bool: true },
     picShowKana: { def: true, bool: true },
     picShowArt: { def: true, bool: true },
     ignoreMute: { def: true, bool: true },
-    voiceLearn: { def: '', str: 24 },   // 学習の声（voice/index.json の id、'tts' は端末の読み上げ、空は既定）
-    voiceCheer: { def: '', str: 24 },   // 褒めの声
     range: { def: null, list: true },
   };
 
@@ -112,7 +104,6 @@
     n.stars = Math.max(0, Math.floor(Number(old.stars) || 0));
     n.bestStreak = Math.max(0, Math.floor(Number(old.best) || 0));
     const os = old.settings || {};
-    if (Number.isFinite(os.volume)) n.settings.voiceVolume = clampNum(os.volume, [0, 1]);
     if (Number.isFinite(os.speed)) n.settings.speed = clampNum(os.speed, [0.5, 5]);
     if (['ordered', 'random'].includes(os.order)) n.settings.order = os.order;
     if (typeof os.animation === 'boolean' && !os.animation) n.settings.effects = 0;

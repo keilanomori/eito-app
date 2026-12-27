@@ -37,16 +37,6 @@ test('褒め言葉は20種類以上・名前あり/なしの組', () => {
   D.PRAISE.forEach(p => { assert.strictEqual(p.length, 2); assert.ok(p[0] && p[1]); assert.ok(!p[1].includes('えいと')); });
   assert.ok(D.PRAISE.some(p => p[0] === 'えいと、すごーい！'));
 });
-test('音声カタログ：全キーが一意・褒めは褒めの声へ', () => {
-  globalThis.EITO = globalThis.EITO || {};
-  const G = require('../tools/voice/generate.js');
-  const c = G.catalog(), keys = c.map(x => x.key);
-  assert.strictEqual(new Set(keys).size, keys.length);
-  D.PACKS.hiragana.items.forEach(it => assert.ok(keys.includes('k:' + it.id)));
-  D.PRAISE.forEach((_, i) => { assert.ok(G.CHEER_KEY.test('praise:' + i)); assert.ok(keys.includes('praiseN:' + i)); });
-  D.STREAKS.forEach(s => assert.ok(keys.includes('streak:' + s)));
-  assert.ok(!G.CHEER_KEY.test('k:あ') && !G.CHEER_KEY.test('p:intro_listen'));
-});
 
 console.log('記録と習熟度');
 test('未学習 → 練習中', () => {
@@ -209,6 +199,19 @@ test('旧版(v1)データを移行する', () => {
   assert.strictEqual(from, 'v1'); assert.strictEqual(state.stars, 12); assert.strictEqual(state.bestStreak, 5);
   assert.strictEqual(state.stats.hiragana['あ'].first, 4); assert.strictEqual(state.stats.hiragana['あ'].seen, 5);
   assert.strictEqual(state.settings.speed, 3); assert.strictEqual(state.settings.order, 'random');
+});
+test('v3（音声あり版）のデータを引きつぐ・音声の設定だけ消える', () => {
+  for (const k of Object.keys(mem)) delete mem[k];
+  const s = S.defaults(); s.stars = 40; s.unlocked = ['lion', 'panda']; s.trophies = ['first', 's3'];
+  s.stats.hiragana['い'] = L.record(undefined, 'ok', 1500, 7);
+  s.words.push({ id: 'u9', word: 'まま', emoji: '👩' });
+  Object.assign(s.settings, { voiceLearn: 'metan', voiceCheer: 'hanamaru', voiceVolume: 0.8, choices: '3', effects: 3, speed: 2.5 });
+  mem[S.KEY] = JSON.stringify(s);
+  const { state } = S.load();
+  assert.strictEqual(state.stars, 40); assert.deepStrictEqual(state.unlocked, ['lion', 'panda']);
+  assert.deepStrictEqual(state.trophies, ['first', 's3']); assert.strictEqual(state.stats.hiragana['い'].first, 1);
+  assert.ok(state.words.some(w => w.word === 'まま')); assert.strictEqual(state.settings.effects, 3); assert.strictEqual(state.settings.speed, 2.5);
+  for (const k of ['voiceLearn', 'voiceCheer', 'voiceVolume', 'choices']) assert.ok(!(k in state.settings), k);
 });
 test('破損した保存データは日次バックアップから復旧', () => {
   for (const k of Object.keys(mem)) delete mem[k];

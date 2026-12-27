@@ -504,5 +504,36 @@ em { font-style: normal; color: var(--coral-d); }
   .scr-home .brand { display: none; }
 }
 
-.voice-pick { display: flex; gap: 8px; align-items: center; }
-.voice-pick select { max-width: 240px; }
+
+/* ===== もじカード（〇×で判定） ===== */
+.modes { grid-template-columns: repeat(4, 1fr); }
+@media (max-width: 900px), (orientation: portrait) { .modes { grid-template-columns: repeat(2, 1fr); } }
+.flash-stage { grid-template-columns: 1fr; }
+.bigcard.k-flash { height: 100%; min-height: 0; cursor: default; }
+.bigcard.k-flash .kana { font-size: min(calc(100dvh - 270px), 86vw); }
+.bigcard.k-flash:has(.flash-word) .kana { font-size: min(calc(100dvh - 380px), 64vw); }
+.bigcard.yay { animation: cardYay .7s cubic-bezier(.3,1.6,.5,1); box-shadow: 0 10px 0 #9BE7C4, 0 0 0 8px rgba(34,197,94,.35), 0 22px 40px rgba(40,140,80,.2); }
+@keyframes cardYay { 30% { transform: scale(1.04); } 60% { transform: scale(.98); } }
+.judge-foot { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: clamp(12px, 3vw, 32px); padding: 14px 4px 4px; }
+.judge {
+  height: clamp(96px, 17dvh, 160px); border-radius: 40px; color: #fff; font-size: clamp(70px, 12dvh, 120px); line-height: 1;
+  font-weight: 900; display: grid; place-items: center; font-family: var(--ui); touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.judge.ok { background: linear-gradient(180deg, #4ADE80, #22C55E); box-shadow: 0 9px 0 #15803D, 0 16px 26px rgba(21,128,61,.25); }
+.judge.ng { background: linear-gradient(180deg, #F87171, #EF4444); box-shadow: 0 9px 0 #B91C1C, 0 16px 26px rgba(185,28,28,.22); }
+.judge:active { transform: translateY(7px); }
+.judge.ok:active { box-shadow: 0 2px 0 #15803D; } .judge.ng:active { box-shadow: 0 2px 0 #B91C1C; }
+.judge-mid { display: flex; flex-direction: column; align-items: center; gap: 10px; width: clamp(90px, 16vw, 180px); }
+.judge-mid .progress-line { width: 100%; flex: none; }
+.streak-chip { font-size: clamp(18px, 2.6vw, 26px); background: #fff; border-radius: 99px; padding: 2px 12px; color: #E8590C; font-family: var(--emoji); box-shadow: 0 4px 0 #FFD8A8; white-space: nowrap; }
+.streak-chip b { font-family: var(--ui); margin-left: 2px; }
+.streak-chip.bump { animation: bump .5s cubic-bezier(.3,1.8,.5,1); }
+@media (orientation: landscape) and (max-height: 500px) {
+  .judge { height: 76px; font-size: 60px; border-radius: 26px; }
+  .bigcard.k-flash .kana { font-size: min(calc(100dvh - 205px), 60vw); }
+  .bigcard.k-flash:has(.flash-word) .kana { font-size: min(calc(100dvh - 260px), 50vw); }
+  .judge-foot { padding-top: 8px; }
+}
+@media (max-width: 520px) {
+  .count-chip { display: none; }
+}

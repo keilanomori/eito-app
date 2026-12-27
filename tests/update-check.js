@@ -1,4 +1,4 @@
-// 更新テスト：旧版で遊んだ iPad が新版に更新されても、学習記録・図鑑が消えず、古いキャッシュ（旧音声）が残らないか
+// 更新テスト：旧版（v3・音声あり）で遊んだ iPad が新版に更新されても、学習記録・図鑑・設定が消えず、古い音声キャッシュが残らないか
 // 使い方: node tests/update-check.js <旧版のフォルダ>
 //   例) git archive HEAD | tar -x -C ../old  →  node tests/update-check.js ../old
 // 同じURLで旧版→新版にファイルを差し替えて確認する（npm依存なし）
@@ -42,53 +42,63 @@ function copyApp(from, to) {
     await send('Runtime.enable'); await send('Page.enable');
     await send('Emulation.setDeviceMetricsOverride', { width: 1180, height: 820, deviceScaleFactor: 2, mobile: true });
 
-    console.log('旧版で遊ぶ');
+
+    console.log('旧版（v3）で遊ぶ');
     await send('Page.navigate', { url: URL_ }); await sleep(2500);
     await ev('navigator.serviceWorker.ready');
     await send('Page.reload'); await sleep(2000);
-    // 旧版の記録を作る：星・図鑑・文字の記録・ことば・設定
-    await ev(`(()=>{const st=EITO.app.getState(); st.stars=7; st.unlocked=['lion','shinkansen','elephant']; st.stats.hiragana['あ']={...(st.stats.hiragana['あ']||{}), right:5, wrong:1, first:5, seen:6, box:4}; st.words.push({id:'w-test',word:'じいじ',emoji:'👴',photo:null,say:''}); st.settings.speed=2.5; localStorage.setItem('eito-tanken-v2', JSON.stringify(st)); return true})()`);
+    // 旧版の記録を作る：星・図鑑・トロフィー・文字の記録・ことば・設定（声の設定も）
+    await ev(`(()=>{const st=EITO.app.getState(); st.stars=7; st.unlocked=['lion','shinkansen','elephant']; st.trophies=['first','s3']; st.totalCorrect=12; st.bestStreak=4; st.stats.hiragana['あ']={...(st.stats.hiragana['あ']||{}), first:5, wrong:1, seen:6, box:4}; st.words.push({id:'w-test',word:'じいじ',emoji:'👴',photo:null,say:'じいじ'}); st.settings.speed=2.5; st.settings.effects=3; st.settings.range=['あ','い','う']; localStorage.setItem('eito-tanken-v2', JSON.stringify(st)); return true})()`);
     await send('Page.reload'); await sleep(1500);
-    const before = await ev('(()=>{const s=EITO.app.getState(); return {stars:s.stars, unlocked:s.unlocked.slice(), a:s.stats.hiragana["あ"].right, words:s.words.length, speed:s.settings.speed}})()');
-    ok(before.stars === 7 && before.unlocked.length === 3, '旧版：星7・なかま3');
+    const snap = 'JSON.stringify((s=>({stars:s.stars, unlocked:s.unlocked, trophies:s.trophies, total:s.totalCorrect, best:s.bestStreak, a:[s.stats.hiragana["あ"].first, s.stats.hiragana["あ"].wrong, s.stats.hiragana["あ"].seen], words:s.words.map(w=>w.word), speed:s.settings.speed, effects:s.settings.effects, range:s.settings.range}))(EITO.app.getState()))';
+    const before = await ev(snap);
+    ok(JSON.parse(before).stars === 7 && JSON.parse(before).unlocked.length === 3, '旧版：星7・なかま3・トロフィー2');
+    ok(await ev('typeof EITO.audio.speak === "function"'), '旧版は音声あり（v3）');
+    // 旧版の音声がキャッシュに入るのを待つ
+    const vcount = await ev('new Promise(r=>{let n=0; const t=setInterval(async()=>{const c=await caches.open("tanken-voice"); const k=(await c.keys()).length; if(k>50 || ++n>100){clearInterval(t); r(k)}},300)})');
     const oldCaches = await ev('caches.keys()');
-    console.log('    旧版のキャッシュ: ' + oldCaches.join(', '));
-    await ev('(async()=>{const st=EITO.app.getState(); EITO.app.go("quiz"); return true})()'); await sleep(800);
+    console.log('    旧版のキャッシュ: ' + oldCaches.join(', ') + '（音声 ' + vcount + '件）');
+    ok(oldCaches.includes('tanken-voice') && vcount > 50, '旧版の音声キャッシュがある状態から更新する');
+    await ev('window.__marker = 1; EITO.app.go("flash"); true'); await sleep(800);
 
-    console.log('新版に差し替え（クイズ中）');
+    console.log('新版（v4）に差し替え（もじカード中）');
     copyApp(NEW, site);
     await ev('navigator.serviceWorker.getRegistration().then(r=>r.update())');
-    await ev('new Promise(r=>{const t=setInterval(async()=>{const ks=await caches.keys(); if(ks.includes("tanken-v3.0.2") && !ks.some(k=>/^tanken-v2/.test(k))){clearInterval(t);r()}},300); setTimeout(r,60000)})');
+    await ev('new Promise(r=>{const t=setInterval(async()=>{const ks=await caches.keys(); if(ks.length===1 && ks[0]==="tanken-v4.0.0"){clearInterval(t);r()}},300); setTimeout(r,60000)})');
     await sleep(1500);
-    ok(await ev('!!document.querySelector(".choice")'), 'クイズ中は勝手に再読み込みしない');
-    // 旧版(v2)には自動切り替えの仕組みがないので、次にアプリを開いたときに新版になる
-    await send('Page.navigate', { url: URL_ }); await sleep(3000);
-    ok(await ev('!!document.querySelector(".modes .mode")'), '次に開いたとき新版で表示');
-    ok(await ev('!!(EITO.audio && EITO.audio.packs)'), '新版のプログラムに切り替わった');
-    const after = await ev('(()=>{const s=EITO.app.getState(); return {stars:s.stars, unlocked:s.unlocked.slice(), a:s.stats.hiragana["あ"].right, words:s.words.length, speed:s.settings.speed}})()');
-    ok(after.stars === before.stars, '星が残る（' + after.stars + '）');
-    ok(JSON.stringify(after.unlocked) === JSON.stringify(before.unlocked), '図鑑のなかまが残る（' + after.unlocked.join(',') + '）');
-    ok(after.a === before.a, '文字ごとの記録が残る');
-    ok(after.words === before.words, '保護者が登録したことばが残る');
-    ok(after.speed === before.speed, '設定が残る');
     const ks = await ev('caches.keys()');
-    ok(ks.length === 2 && ks.includes('tanken-v3.0.2') && ks.includes('tanken-voice'), '古い版のキャッシュを削除（' + ks.join(', ') + '）');
-    await ev('new Promise(r=>{const t=setInterval(()=>{if(EITO.audio.packs().learn){clearInterval(t);r()}},200); setTimeout(r,8000)})');
-    ok(await ev('EITO.audio.hasClip("k:あ") && EITO.audio.hasClip("praise:0")'), '新しい音声が使える');
+    ok(ks.length === 1 && ks[0] === 'tanken-v4.0.0', '古いキャッシュ（v3・音声）を全部削除（' + ks.join(', ') + '）');
+    ok(await ev('window.__marker === 1 && !!document.querySelector(".bigcard .kana")'), 'もじカード中は勝手に再読み込みしない');
+    await ev('document.querySelector("[data-act=home]").click()'); await sleep(3000);
+    ok(await ev('window.__marker === undefined && !!document.querySelector(".modes .mode")'), 'ホームに戻ったとき新版に自動で切り替わる');
+    ok(await ev('!("speak" in EITO.audio) && document.querySelectorAll(".modes .mode").length === 4'), '新版（v4・音声なし）のプログラムに切り替わった');
+    const after = await ev(snap);
+    const A = JSON.parse(after), B = JSON.parse(before);
+    ok(A.stars === B.stars, '星が残る（' + A.stars + '）');
+    ok(JSON.stringify(A.unlocked) === JSON.stringify(B.unlocked), '図鑑のなかまが残る（' + A.unlocked.join(',') + '）');
+    ok(JSON.stringify(A.trophies) === JSON.stringify(B.trophies), 'トロフィーが残る');
+    ok(A.total === B.total && A.best === B.best, '累計正解・最高連続が残る');
+    ok(JSON.stringify(A.a) === JSON.stringify(B.a), '文字ごとの記録が残る');
+    ok(JSON.stringify(A.words) === JSON.stringify(B.words), '保護者が登録したことばが残る');
+    ok(A.speed === B.speed && A.effects === B.effects && JSON.stringify(A.range) === JSON.stringify(B.range), '設定（速さ・演出・学習範囲）が残る');
+    ok(await ev('!("voiceLearn" in EITO.app.getState().settings) && !("voiceVolume" in EITO.app.getState().settings)'), '声の設定だけ消える');
+    await ev('document.querySelector("[data-to=flash]").click()'); await sleep(800);
+    ok(await ev('JSON.stringify(EITO.app.getCard().deck.map(d=>d.id))') === JSON.stringify(['あ', 'い', 'う']), '学習範囲（あ・い・う）でもじカード');
+    await ev('document.querySelector(".judge.ok").click()'); await sleep(300);
+    ok(await ev('EITO.app.getState().stars') === 8, '更新後も 〇 で星が増える（7→8）');
+    await ev('new Promise(r=>{const t=setInterval(()=>{const rv=document.querySelector(".reveal.open"); if(rv) rv.dispatchEvent(new PointerEvent("pointerup",{bubbles:true})); const c=EITO.app.getCard(); if(c && !c.pending && !document.querySelector(".reveal")){clearInterval(t);r()}},150)})');
 
-    console.log('v3 以降の更新：クイズ中はそのまま、ホームに戻ったら切り替え。古い音声は削除');
-    const stale = await ev('(async()=>{const c=await caches.open("tanken-voice"); const u=new URL("voice/old/stale.mp3", location.href).href; await c.put(u, new Response("x")); return (await c.keys()).length})()');
-    await ev('window.__marker = 1; EITO.app.go("quiz"); true'); await sleep(800);
-    fs.writeFileSync(path.join(site, 'sw.js'), fs.readFileSync(path.join(site, 'sw.js'), 'utf8').replace("tanken-v3.0.2", "tanken-v3.0.2-test"));
+    console.log('v4 以降の更新：カード中はそのまま、ホームに戻ったら切り替え');
+    await ev('window.__marker = 2; true');
+    fs.writeFileSync(path.join(site, 'sw.js'), fs.readFileSync(path.join(site, 'sw.js'), 'utf8').replace("tanken-v4.0.0", "tanken-v4.0.0-test"));
     await ev('navigator.serviceWorker.getRegistration().then(r=>r.update())');
-    await ev('new Promise(r=>{const t=setInterval(async()=>{const ks=await caches.keys(); if(ks.includes("tanken-v3.0.2-test") && !ks.includes("tanken-v3.0.2")){clearInterval(t);r()}},300); setTimeout(r,60000)})');
+    await ev('new Promise(r=>{const t=setInterval(async()=>{const ks=await caches.keys(); if(ks.includes("tanken-v4.0.0-test") && !ks.includes("tanken-v4.0.0")){clearInterval(t);r()}},300); setTimeout(r,60000)})');
     await sleep(1500);
-    ok(await ev('window.__marker === 1 && !!document.querySelector(".choice")'), 'クイズ中は再読み込みしない（遊びを中断しない）');
+    ok(await ev('window.__marker === 2 && !!document.querySelector(".judge.ok")'), 'カード中は再読み込みしない（遊びを中断しない）');
     await ev('document.querySelector("[data-act=home]").click()'); await sleep(2500);
     ok(await ev('window.__marker === undefined && !!document.querySelector(".modes .mode")'), 'ホームに戻ったとき新しい版に自動で切り替わる');
-    ok(await ev('EITO.app.getState().stars') === 7, '切り替え後も星が残る');
-    const left = await ev('(async()=>{const c=await caches.open("tanken-voice"); return (await c.keys()).some(r=>r.url.includes("stale.mp3"))})()');
-    ok(!left, '目録にない古い音声はキャッシュから消える（' + stale + '件中）');
+    ok(await ev('EITO.app.getState().stars') === 8, '切り替え後も星が残る');
+    ok(JSON.stringify(await ev('caches.keys()')) === JSON.stringify(['tanken-v4.0.0-test']), 'キャッシュは最新版の1つだけ');
     ok(errors.length === 0, 'JavaScriptエラーなし' + (errors.length ? ': ' + errors.slice(0, 3).join(' / ') : ''));
   } catch (e) { fail++; console.log('  ✗ ' + e.message); }
   cleanup();
